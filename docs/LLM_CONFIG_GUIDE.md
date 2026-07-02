@@ -52,7 +52,7 @@ AGENT_GENERATION_BACKEND=auto
 - 本地 CLI usage 通常不可用，系统不会写入 fake 0 token、fake cost 或 fake cache telemetry。
 - 本地 CLI 执行上限有硬边界：`GENERATION_BACKEND_TIMEOUT_SECONDS` 最大 `3600`，`GENERATION_BACKEND_MAX_OUTPUT_BYTES` 最大 `33554432`，`GENERATION_BACKEND_MAX_CONCURRENCY` 最大 `16`，`LOCAL_CLI_BACKEND_MAX_CONCURRENCY` 最大 `4`。诊断 stdout/stderr 与最终响应合计超过输出上限时会返回结构化 `output_too_large`；对 `--output-last-message` preset，stdout 中重复打印的最终响应不会重复计入，也不会作为 `stdout_preview` 暴露。
 - 本地 CLI 默认并发为 1；有效并发为 `min(LOCAL_CLI_BACKEND_MAX_CONCURRENCY, GENERATION_BACKEND_MAX_CONCURRENCY)`，不继承 `MAX_WORKERS`。
-- `AGENT_GENERATION_BACKEND=auto` 不会继承 `GENERATION_BACKEND` 的 local CLI 值；Agent 工具调用继续使用 LiteLLM。Web 设置页仅暴露 `auto|litellm`；手写 `AGENT_GENERATION_BACKEND=codex_cli|claude_code_cli|opencode_cli` 不实现 text-only Agent mode，会返回明确 unsupported tool-calling 诊断。
+- `AGENT_GENERATION_BACKEND=auto` 在 `GENERATION_BACKEND=codex_cli` 且未单独配置 `AGENT_LITELLM_MODEL` 时，会继承 Codex CLI 结构化工具调用适配器；也可显式设置 `AGENT_GENERATION_BACKEND=codex_cli`。该适配器要求 Codex CLI 返回 `final` / `tool_calls` JSON，由 DSA 执行现有 Agent 工具，不是 Codex 原生 tool-calling。Web 设置页暴露 `auto|litellm|codex_cli`；`claude_code_cli` / `opencode_cli` 暂不支持 Agent 工具调用，手写后仍会返回明确 unsupported tool-calling 诊断。
 
 ### Local CLI 本地 backend 隐私与边界
 

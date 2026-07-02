@@ -38,6 +38,7 @@ from src.notification_contracts import (
 )
 from src.llm.backend_registry import (
     AUTO_AGENT_BACKEND_ID,
+    CODEX_CLI_BACKEND_ID,
     GENERATION_ONLY_BACKEND_IDS,
     LOCAL_CLI_GENERATION_BACKEND_IDS,
     LITELLM_BACKEND_ID,
@@ -2668,18 +2669,30 @@ class Config:
         +-----------------------+----------------------------+-----------------+
 
         ``AGENT_MODE=true`` expresses user intent, but Phase 3 Hermes safety
-        still requires a non-Hermes Agent route. Hermes-only deployments cannot
-        satisfy Agent tool roundtrip support; mixed routes are usable only via
-        their non-Hermes deployments. ``AGENT_MODE=false`` remains an explicit
-        kill-switch. Explicit local CLI Agent backends are unavailable because
-        they are text generation backends, not Agent tool-calling runtimes.
+        still requires a non-Hermes LiteLLM Agent route. Hermes-only deployments
+        cannot satisfy LiteLLM tool roundtrip support; mixed routes are usable
+        only via their non-Hermes deployments. ``AGENT_MODE=false`` remains an
+        explicit kill-switch. ``codex_cli`` uses the local CLI structured JSON
+        adapter and is allowed for Agent; other local CLI backends remain
+        unavailable for Agent tool calls.
         """
-        if (self.agent_generation_backend or AUTO_AGENT_BACKEND_ID).strip().lower() in GENERATION_ONLY_BACKEND_IDS:
+        agent_backend = (self.agent_generation_backend or AUTO_AGENT_BACKEND_ID).strip().lower()
+        generation_backend = (self.generation_backend or LITELLM_BACKEND_ID).strip().lower()
+        agent_litellm_model = (self.agent_litellm_model or "").strip()
+        if self._agent_mode_explicit and not self.agent_mode:
             return False
+        if agent_backend == CODEX_CLI_BACKEND_ID:
+            return True
+        if agent_backend in GENERATION_ONLY_BACKEND_IDS:
+            return False
+        if (
+            agent_backend == AUTO_AGENT_BACKEND_ID
+            and generation_backend == CODEX_CLI_BACKEND_ID
+            and not agent_litellm_model
+        ):
+            return True
         # Phase 3 no longer lets AGENT_MODE=true bypass tool-route safety.
         if self._agent_mode_explicit:
-            if not self.agent_mode:
-                return False
             primary_model = get_effective_agent_primary_model(self)
             origins = route_deployment_origins(self.llm_model_list, primary_model)
             return not origins.is_hermes_only
@@ -2811,13 +2824,21 @@ class Config:
             ))
         if agent_generation_backend not in SUPPORTED_AGENT_GENERATION_BACKENDS:
             agent_ui_backends = "、".join(sorted(SUPPORTED_AGENT_UI_BACKENDS))
-            local_toolless_backends = "、".join(sorted(GENERATION_ONLY_BACKEND_IDS))
+            unsupported_local_agent_backends = sorted(
+                backend_id
+                for backend_id in GENERATION_ONLY_BACKEND_IDS
+                if backend_id != CODEX_CLI_BACKEND_ID
+            )
+            local_toolless_backends = "、".join(unsupported_local_agent_backends)
+            local_toolless_hint = (
+                f"；local CLI backend（{local_toolless_backends}）不支持 Agent 工具调用"
+                if local_toolless_backends
+                else ""
+            )
             issues.append(ConfigIssue(
                 severity="error",
                 message=(
-                    f"AGENT_GENERATION_BACKEND 当前支持 {agent_ui_backends}；"
-                    f"local CLI backend（{local_toolless_backends}）仅作为显式 unsupported diagnostic 保留，"
-                    "不支持 Agent 工具调用。"
+                    f"AGENT_GENERATION_BACKEND 当前支持 {agent_ui_backends}{local_toolless_hint}。"
                     f"已配置的值为：{agent_generation_backend}。"
                 ),
                 field="AGENT_GENERATION_BACKEND",
@@ -2826,7 +2847,7 @@ class Config:
         local_model_prefix = next(
             (
                 backend_id
-                for backend_id in GENERATION_ONLY_BACKEND_IDS
+                for backend_id in LOCAL_CLI_GENERATION_BACKEND_IDS
                 if litellm_model_lower.startswith(f"{backend_id}/")
             ),
             "",

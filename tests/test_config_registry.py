@@ -214,12 +214,13 @@ class TestGenerationBackendFieldsRegistered(unittest.TestCase):
         self.assertEqual(field["category"], "agent")
         self.assertEqual(field["ui_control"], "select")
         self.assertEqual(field["default_value"], "auto")
-        self.assertEqual(field["validation"], {"enum": ["auto", "litellm"]})
+        self.assertEqual(field["validation"], {"enum": ["auto", "litellm", "codex_cli"]})
         self.assertEqual(
             field["options"],
             [
                 {"label": "Auto", "value": "auto"},
                 {"label": "Default model settings", "value": "litellm"},
+                {"label": "Codex CLI (experimental)", "value": "codex_cli"},
             ],
         )
         self.assertEqual(field["help_key"], "settings.agent.AGENT_GENERATION_BACKEND")

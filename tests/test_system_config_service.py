@@ -632,8 +632,8 @@ class SystemConfigServiceTestCase(unittest.TestCase):
         self.assertEqual(items["REPORT_SHOW_LLM_MODEL"]["value"], "false")
         self.assertTrue(items["REPORT_SHOW_LLM_MODEL"]["raw_value_exists"])
 
-    def test_get_config_preserves_manual_agent_codex_cli_value_without_schema_option(self) -> None:
-        for backend in sorted(GENERATION_ONLY_BACKEND_IDS):
+    def test_get_config_preserves_manual_local_agent_values_without_schema_option(self) -> None:
+        for backend in sorted(GENERATION_ONLY_BACKEND_IDS - {"codex_cli"}):
             with self.subTest(backend=backend):
                 self._rewrite_env(
                     "STOCK_LIST=600519,000001",
@@ -960,13 +960,14 @@ class SystemConfigServiceTestCase(unittest.TestCase):
             status = self.service.get_setup_status()
 
         checks = {check["key"]: check for check in status["checks"]}
-        self.assertFalse(status["is_complete"])
+        self.assertTrue(status["is_complete"])
         self.assertTrue(status["ready_for_smoke"])
         self.assertEqual(checks["llm_primary"]["status"], "configured")
-        self.assertEqual(checks["llm_agent"]["status"], "needs_action")
+        self.assertEqual(checks["llm_agent"]["status"], "configured")
         self.assertIn("Codex CLI", checks["llm_primary"]["message"])
+        self.assertIn("结构化工具调用适配器", checks["llm_agent"]["message"])
         self.assertNotIn("llm_primary", status["required_missing_keys"])
-        self.assertIn("llm_agent", status["required_missing_keys"])
+        self.assertNotIn("llm_agent", status["required_missing_keys"])
 
     def test_get_setup_status_allows_local_cli_primary_smoke_without_agent_model(self) -> None:
         self._rewrite_env(
@@ -1023,7 +1024,7 @@ class SystemConfigServiceTestCase(unittest.TestCase):
         self.assertIn("普通分析使用 Codex CLI", checks["llm_agent"]["message"])
         self.assertIn("Agent 工具调用仍使用 LiteLLM 主模型", checks["llm_agent"]["message"])
 
-    def test_get_setup_status_codex_primary_agent_inherited_model_explains_litellm_split(self) -> None:
+    def test_get_setup_status_codex_primary_agent_auto_prefers_codex_adapter_over_inherited_litellm_model(self) -> None:
         self._rewrite_env(
             "GENERATION_BACKEND=codex_cli",
             "GENERATION_FALLBACK_BACKEND=",
@@ -1038,12 +1039,10 @@ class SystemConfigServiceTestCase(unittest.TestCase):
 
         checks = {check["key"]: check for check in status["checks"]}
         self.assertEqual(checks["llm_agent"]["status"], "configured")
-        self.assertIn(
-            "普通分析使用 Codex CLI；Agent 工具调用仍使用 LiteLLM 主模型: openai/gpt-5.5",
-            checks["llm_agent"]["message"],
-        )
+        self.assertIn("结构化工具调用适配器", checks["llm_agent"]["message"])
+        self.assertNotIn("LiteLLM 主模型", checks["llm_agent"]["message"])
 
-    def test_get_setup_status_codex_primary_hermes_only_agent_inheritance_needs_action(self) -> None:
+    def test_get_setup_status_codex_primary_hermes_only_route_uses_codex_agent_adapter(self) -> None:
         self._rewrite_env(
             "GENERATION_BACKEND=codex_cli",
             "GENERATION_FALLBACK_BACKEND=",
@@ -1062,15 +1061,15 @@ class SystemConfigServiceTestCase(unittest.TestCase):
 
         checks = {check["key"]: check for check in status["checks"]}
         self.assertEqual(checks["llm_primary"]["status"], "configured")
-        self.assertEqual(checks["llm_agent"]["status"], "needs_action")
-        self.assertIn("Hermes", checks["llm_agent"]["message"])
-        self.assertIn("llm_agent", status["required_missing_keys"])
+        self.assertEqual(checks["llm_agent"]["status"], "configured")
+        self.assertIn("结构化工具调用适配器", checks["llm_agent"]["message"])
+        self.assertNotIn("llm_agent", status["required_missing_keys"])
         self.assertNotIn(
             "Agent 工具调用仍使用 LiteLLM 主模型",
             checks["llm_agent"]["message"],
         )
 
-    def test_get_setup_status_rejects_agent_codex_cli_tool_backend(self) -> None:
+    def test_get_setup_status_accepts_agent_codex_cli_tool_backend(self) -> None:
         self._rewrite_env(
             "GENERATION_BACKEND=codex_cli",
             "AGENT_GENERATION_BACKEND=codex_cli",
@@ -1082,8 +1081,8 @@ class SystemConfigServiceTestCase(unittest.TestCase):
             status = self.service.get_setup_status()
 
         checks = {check["key"]: check for check in status["checks"]}
-        self.assertEqual(checks["llm_agent"]["status"], "needs_action")
-        self.assertIn("暂不支持 codex_cli", checks["llm_agent"]["message"])
+        self.assertEqual(checks["llm_agent"]["status"], "configured")
+        self.assertIn("Codex CLI Agent", checks["llm_agent"]["message"])
 
     def test_get_setup_status_rejects_agent_claude_and_opencode_tool_backends(self) -> None:
         for backend in ("claude_code_cli", "opencode_cli"):

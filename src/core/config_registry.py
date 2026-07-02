@@ -3748,13 +3748,15 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "options": [
             {"label": "Auto", "value": "auto"},
             {"label": "Default model settings", "value": "litellm"},
+            {"label": "Codex CLI (experimental)", "value": "codex_cli"},
         ],
-        "validation": {"enum": ["auto", "litellm"]},
+        "validation": {"enum": ["auto", "litellm", "codex_cli"]},
         "display_order": 2,
         "help_key": "settings.agent.AGENT_GENERATION_BACKEND",
         "examples": [
             "AGENT_GENERATION_BACKEND=auto",
             "AGENT_GENERATION_BACKEND=litellm",
+            "AGENT_GENERATION_BACKEND=codex_cli",
         ],
         "docs": [
             {

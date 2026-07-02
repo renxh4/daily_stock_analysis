@@ -12,6 +12,7 @@ ensure_litellm_stub()
 
 from src.llm.backend_registry import (  # noqa: E402
     AGENT_CAPABLE_BACKEND_IDS,
+    CODEX_CLI_BACKEND_ID,
     GENERATION_ONLY_BACKEND_IDS,
     LITELLM_BACKEND_ID,
     LOCAL_CLI_GENERATION_BACKEND_IDS,
@@ -29,12 +30,15 @@ from src.llm.generation_backend import (  # noqa: E402
 from src.llm.litellm_backend import LiteLLMGenerationBackend  # noqa: E402
 from src.llm.local_cli_backend import LocalCliGenerationBackend  # noqa: E402
 
+NON_CODEX_GENERATION_ONLY_BACKENDS = sorted(GENERATION_ONLY_BACKEND_IDS - {CODEX_CLI_BACKEND_ID})
+
 
 def _config(**overrides):
     defaults = {
         "generation_backend": "litellm",
         "generation_fallback_backend": "litellm",
         "agent_generation_backend": "auto",
+        "llm_temperature": 0.3,
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -330,7 +334,7 @@ def test_explicit_local_agent_backends_resolve_to_unsupported_ids() -> None:
         ) == backend_id
 
 
-@pytest.mark.parametrize("agent_backend", sorted(GENERATION_ONLY_BACKEND_IDS))
+@pytest.mark.parametrize("agent_backend", NON_CODEX_GENERATION_ONLY_BACKENDS)
 def test_llm_tool_adapter_local_agent_backend_is_not_silent_litellm_fallback(
     agent_backend: str,
 ) -> None:
@@ -346,7 +350,10 @@ def test_llm_tool_adapter_local_agent_backend_is_not_silent_litellm_fallback(
     assert agent_backend in (response.content or "")
 
 
-@pytest.mark.parametrize("generation_backend", sorted(LOCAL_CLI_GENERATION_BACKEND_IDS))
+@pytest.mark.parametrize(
+    "generation_backend",
+    sorted(LOCAL_CLI_GENERATION_BACKEND_IDS - {CODEX_CLI_BACKEND_ID}),
+)
 def test_agent_auto_with_local_generation_backend_returns_unsupported_when_litellm_missing(
     generation_backend: str,
 ) -> None:
@@ -369,3 +376,87 @@ def test_agent_auto_with_local_generation_backend_returns_unsupported_when_litel
     assert response.provider == "error"
     assert "unsupported_tool_calling" in (response.content or "")
     assert generation_backend in (response.content or "")
+
+
+def test_llm_tool_adapter_codex_cli_agent_backend_returns_tool_calls() -> None:
+    from src.agent.llm_adapter import LLMToolAdapter
+
+    config = _config(
+        generation_backend="litellm",
+        agent_generation_backend=CODEX_CLI_BACKEND_ID,
+    )
+    result = GenerationResult(
+        text=(
+            '{"type":"tool_calls","tool_calls":['
+            '{"name":"get_realtime_quote","arguments":{"stock_code":"600519"}}'
+            '],"content":"need quote"}'
+        ),
+        model=CODEX_CLI_BACKEND_ID,
+        provider=CODEX_CLI_BACKEND_ID,
+        backend=CODEX_CLI_BACKEND_ID,
+        usage={"usage_available": False},
+        diagnostics={"preset_id": CODEX_CLI_BACKEND_ID},
+    )
+
+    with patch("src.agent.llm_adapter.litellm.register_model", create=True), \
+         patch("src.agent.llm_adapter.LocalCliGenerationBackend") as backend_cls:
+        backend = backend_cls.return_value
+        backend.get_config_error.return_value = None
+        backend.generate.return_value = result
+        adapter = LLMToolAdapter(config)
+        response = adapter.call_completion(
+            [{"role": "user", "content": "看下茅台"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "get_realtime_quote",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"stock_code": {"type": "string"}},
+                        },
+                    },
+                }
+            ],
+        )
+
+    assert adapter.is_available is True
+    assert response.provider == CODEX_CLI_BACKEND_ID
+    assert response.tool_calls
+    assert response.tool_calls[0].name == "get_realtime_quote"
+    assert response.tool_calls[0].arguments == {"stock_code": "600519"}
+    prompt = backend.generate.call_args.args[0]
+    assert "get_realtime_quote" in prompt
+
+
+def test_llm_tool_adapter_auto_inherits_codex_cli_when_litellm_missing() -> None:
+    from src.agent.llm_adapter import LLMToolAdapter
+
+    config = _config(
+        generation_backend=CODEX_CLI_BACKEND_ID,
+        agent_generation_backend="auto",
+        litellm_model="",
+        agent_litellm_model="",
+        litellm_fallback_models=[],
+        llm_model_list=[],
+    )
+    result = GenerationResult(
+        text='{"type":"final","content":"可以接入 Codex CLI。"}',
+        model=CODEX_CLI_BACKEND_ID,
+        provider=CODEX_CLI_BACKEND_ID,
+        backend=CODEX_CLI_BACKEND_ID,
+        usage={"usage_available": False},
+        diagnostics={"preset_id": CODEX_CLI_BACKEND_ID},
+    )
+
+    with patch("src.agent.llm_adapter.litellm.register_model", create=True), \
+         patch("src.agent.llm_adapter.LocalCliGenerationBackend") as backend_cls:
+        backend = backend_cls.return_value
+        backend.get_config_error.return_value = None
+        backend.generate.return_value = result
+        adapter = LLMToolAdapter(config)
+        response = adapter.call_completion([{"role": "user", "content": "hello"}])
+
+    assert adapter.is_available is True
+    assert response.provider == CODEX_CLI_BACKEND_ID
+    assert response.content == "可以接入 Codex CLI。"

@@ -3246,6 +3246,32 @@ class SystemConfigService:
             "请配置 LITELLM_MODEL、LLM_CHANNELS、LITELLM_CONFIG 或 legacy provider API Key。",
         )
 
+    def _build_setup_codex_agent_check(self, *, inherited: bool = False) -> Dict[str, Any]:
+        preset = resolve_local_cli_preset(CODEX_CLI_BACKEND_ID)
+        if shutil.which(preset.executable):
+            message = (
+                "普通分析使用 Codex CLI；Agent 将通过 Codex CLI 结构化工具调用适配器执行。"
+                if inherited
+                else "已启用 Codex CLI Agent 结构化工具调用适配器（experimental/limited）。"
+            )
+            return self._setup_check(
+                "llm_agent",
+                "Agent 渠道",
+                "agent",
+                True,
+                "configured",
+                message,
+            )
+        return self._setup_check(
+            "llm_agent",
+            "Agent 渠道",
+            "agent",
+            True,
+            "needs_action",
+            "Agent 已选择 Codex CLI，但 DSA 后端进程当前 PATH 中找不到 codex 可执行文件。",
+            "请确认 Codex CLI 已安装到后端 PATH 可见目录；桌面端请完全退出并重开。",
+        )
+
     def _build_setup_agent_llm_check(
         self,
         effective_map: Dict[str, str],
@@ -3259,6 +3285,8 @@ class SystemConfigService:
             effective_map.get("AGENT_GENERATION_BACKEND"),
             default=AUTO_AGENT_BACKEND_ID,
         )
+        if agent_backend == CODEX_CLI_BACKEND_ID:
+            return self._build_setup_codex_agent_check()
         if agent_backend in GENERATION_ONLY_BACKEND_IDS:
             return self._setup_check(
                 "llm_agent",
@@ -3275,6 +3303,9 @@ class SystemConfigService:
         non_hermes_routes = set(self._collect_non_hermes_channel_models_from_map(effective_map))
         if not agent_model_raw:
             if generation_backend in LOCAL_CLI_GENERATION_BACKEND_IDS:
+                if generation_backend == CODEX_CLI_BACKEND_ID and agent_backend == AUTO_AGENT_BACKEND_ID:
+                    return self._build_setup_codex_agent_check(inherited=True)
+                generation_backend_label = resolve_local_cli_preset(generation_backend).display_name
                 litellm_model, _source = self._resolve_setup_primary_model(effective_map)
                 if litellm_model:
                     if litellm_model in hermes_routes and litellm_model not in non_hermes_routes:
@@ -3284,7 +3315,7 @@ class SystemConfigService:
                             "agent",
                             True,
                             "needs_action",
-                            "普通分析使用 Codex CLI；但当前 LiteLLM Agent 路径继承的是 Hermes-only 模型，"
+                            f"普通分析使用 {generation_backend_label}；但当前 LiteLLM Agent 路径继承的是 Hermes-only 模型，"
                             "Hermes Phase 3 不支持 Agent 工具调用。",
                             "如需使用 Ask-Stock Agent，请配置非 Hermes 的 AGENT_LITELLM_MODEL，"
                             "或配置包含非 Hermes deployment 的 mixed Agent route。",
@@ -3295,7 +3326,7 @@ class SystemConfigService:
                         "agent",
                         True,
                         "configured",
-                        f"普通分析使用 Codex CLI；Agent 工具调用仍使用 LiteLLM 主模型: {litellm_model}",
+                        f"普通分析使用 {generation_backend_label}；Agent 工具调用仍使用 LiteLLM 主模型: {litellm_model}",
                     )
                 if agent_backend == LITELLM_BACKEND_ID:
                     return self._setup_check(

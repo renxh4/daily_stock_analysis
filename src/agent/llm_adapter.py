@@ -37,12 +37,14 @@ from src.agent.provider_trace import (
 from src.llm.errors import call_litellm_with_param_recovery
 from src.llm.backend_registry import (
     AUTO_AGENT_BACKEND_ID,
+    CODEX_CLI_BACKEND_ID,
     GENERATION_ONLY_BACKEND_IDS,
     LITELLM_BACKEND_ID,
     resolve_agent_generation_backend_id,
 )
 from src.llm.generation_backend import GenerationError, GenerationErrorCode
 from src.llm.generation_params import apply_litellm_generation_params, resolve_litellm_wire_model
+from src.llm.local_cli_backend import LocalCliGenerationBackend, redact_diagnostic_text
 from src.llm.usage import attach_message_hmacs, extract_usage_payload, normalize_litellm_usage
 from src.llm.provider_cache import (
     build_provider_cache_route_context,
@@ -165,6 +167,92 @@ _FALLBACK_MODEL_PRICING: Dict[str, Any] = {
     "output_cost_per_token": 0.0,
 }
 _FALLBACK_MODEL_PRICING_REGISTERED: set[str] = set()
+
+_CODEX_AGENT_SYSTEM_PROMPT = """You are the structured tool-calling backend for Daily Stock Analysis Ask-Stock Agent.
+
+You do not execute tools yourself. The application will execute tools after you request them.
+Return exactly one JSON object and no Markdown, no code fence, no extra prose.
+
+Allowed response schemas:
+1. Request tools:
+{"type":"tool_calls","tool_calls":[{"name":"tool_name","arguments":{}}],"content":"optional short context"}
+2. Final answer:
+{"type":"final","content":"final answer for the user"}
+
+Rules:
+- Use only tool names provided in the tool list.
+- Tool arguments must be JSON objects and must match each tool schema.
+- If current information is needed, request tools instead of guessing.
+- After tool results are present in the conversation, answer with type=final when sufficient.
+- Keep final answers concise and grounded in the tool results and conversation.
+"""
+
+
+def _safe_json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _strip_json_code_fence(text: str) -> str:
+    stripped = (text or "").strip()
+    if not stripped.startswith("```"):
+        return stripped
+    lines = stripped.splitlines()
+    if len(lines) >= 2 and lines[-1].strip() == "```":
+        return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
+def _extract_first_json_object(text: str) -> Dict[str, Any]:
+    candidate = _strip_json_code_fence(text)
+    decoder = json.JSONDecoder()
+    try:
+        parsed = json.loads(candidate)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    for idx, char in enumerate(candidate):
+        if char != "{":
+            continue
+        try:
+            parsed, _end = decoder.raw_decode(candidate[idx:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+
+    try:
+        from json_repair import repair_json
+    except Exception:
+        repair_json = None
+    if repair_json is not None:
+        try:
+            repaired = repair_json(candidate, return_objects=True)
+            if isinstance(repaired, dict):
+                return repaired
+        except Exception:
+            pass
+
+    raise ValueError("Codex CLI response did not contain a JSON object")
+
+
+def _normalize_tool_arguments(value: Any) -> Dict[str, Any]:
+    if value is None:
+        return {}
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return {}
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            return {"raw": value}
+    return {"raw": value}
 
 
 def _split_provider_model(model: str) -> Tuple[str, str]:
@@ -347,6 +435,7 @@ class LLMToolAdapter:
         self._router = None          # litellm Router (multi-key primary model)
         self._legacy_router_model_list: List[Dict[str, Any]] = []
         self._litellm_available = False
+        self._agent_cli_backend: Optional[LocalCliGenerationBackend] = None
         self._backend_error: Optional[GenerationError] = None
         self._generation_backend_id = ""
         self._route_resolution: AgentLiteLLMRouteResolution = AgentLiteLLMRouteResolution(False)
@@ -385,6 +474,24 @@ class LLMToolAdapter:
             self._backend_error = exc
             logger.error("Agent LLM backend configuration error: %s", exc.message)
             return
+        generation_backend = str(
+            getattr(config, "generation_backend", LITELLM_BACKEND_ID) or LITELLM_BACKEND_ID
+        ).strip().lower()
+        agent_backend = str(
+            getattr(config, "agent_generation_backend", AUTO_AGENT_BACKEND_ID)
+            or AUTO_AGENT_BACKEND_ID
+        ).strip().lower()
+        agent_litellm_model = str(getattr(config, "agent_litellm_model", "") or "").strip()
+        if self._generation_backend_id == CODEX_CLI_BACKEND_ID:
+            self._init_codex_agent_backend()
+            return
+        if (
+            agent_backend == AUTO_AGENT_BACKEND_ID
+            and generation_backend == CODEX_CLI_BACKEND_ID
+            and not agent_litellm_model
+        ):
+            self._init_codex_agent_backend()
+            return
         if self._generation_backend_id != LITELLM_BACKEND_ID:
             self._backend_error = GenerationError(
                 error_code=GenerationErrorCode.UNSUPPORTED_TOOL_CALLING,
@@ -408,6 +515,13 @@ class LLMToolAdapter:
         self._route_resolution = resolve_agent_litellm_route(config)
         litellm_model = self._route_resolution.primary_model or get_effective_agent_primary_model(config)
         if not self._route_resolution.available and litellm_model:
+            if (
+                generation_backend == CODEX_CLI_BACKEND_ID
+                and agent_backend == AUTO_AGENT_BACKEND_ID
+                and not agent_litellm_model
+            ):
+                self._init_codex_agent_backend()
+                return
             self._backend_error = GenerationError(
                 error_code=GenerationErrorCode.UNSUPPORTED_TOOL_CALLING,
                 stage="generation",
@@ -424,13 +538,13 @@ class LLMToolAdapter:
             logger.error("Agent LLM unavailable: %s", self._route_resolution.reason)
             return
         if not litellm_model:
-            generation_backend = str(
-                getattr(config, "generation_backend", LITELLM_BACKEND_ID) or LITELLM_BACKEND_ID
-            ).strip().lower()
-            agent_backend = str(
-                getattr(config, "agent_generation_backend", AUTO_AGENT_BACKEND_ID)
-                or AUTO_AGENT_BACKEND_ID
-            ).strip().lower()
+            if (
+                generation_backend == CODEX_CLI_BACKEND_ID
+                and agent_backend == AUTO_AGENT_BACKEND_ID
+                and not agent_litellm_model
+            ):
+                self._init_codex_agent_backend()
+                return
             if generation_backend in GENERATION_ONLY_BACKEND_IDS and agent_backend == AUTO_AGENT_BACKEND_ID:
                 self._backend_error = GenerationError(
                     error_code=GenerationErrorCode.UNSUPPORTED_TOOL_CALLING,
@@ -525,16 +639,30 @@ class LLMToolAdapter:
             logger.info(f"Agent LLM: litellm initialized (model={litellm_model})")
         self._litellm_available = True
 
+    def _init_codex_agent_backend(self) -> None:
+        """Initialize the Codex CLI structured JSON adapter for Agent calls."""
+        backend = LocalCliGenerationBackend(self._config, preset_id=CODEX_CLI_BACKEND_ID)
+        error = backend.get_config_error()
+        if error is not None:
+            self._backend_error = error
+            logger.error("Agent Codex CLI backend configuration error: %s", error.message)
+            return
+        self._agent_cli_backend = backend
+        self._generation_backend_id = CODEX_CLI_BACKEND_ID
+        logger.info("Agent LLM: Codex CLI structured tool-call adapter initialized")
+
     @property
     def is_available(self) -> bool:
         """True if litellm is configured and at least one API key is present."""
         if self._backend_error is not None:
             return False
-        return self._router is not None or self._litellm_available
+        return self._agent_cli_backend is not None or self._router is not None or self._litellm_available
 
     @property
     def primary_provider(self) -> str:
         """Provider name extracted from litellm_model prefix."""
+        if self._agent_cli_backend is not None:
+            return CODEX_CLI_BACKEND_ID
         model = get_effective_agent_primary_model(self._config)
         if "/" in model:
             return model.split("/")[0]
@@ -602,6 +730,14 @@ class LLMToolAdapter:
             )
             logger.error(error_msg)
             return LLMResponse(content=error_msg, provider="error")
+        if self._agent_cli_backend is not None:
+            return self._call_codex_agent(
+                messages,
+                tools or [],
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=timeout,
+            )
         route_resolution = resolve_agent_litellm_route(config)
         models_to_try = route_resolution.models_to_try
         if not models_to_try:
@@ -667,6 +803,199 @@ class LLMToolAdapter:
         error_msg = f"All LLM models failed{suffix}. Last error: {last_error}"
         logger.error(error_msg)
         return LLMResponse(content=error_msg, provider="error")
+
+    def _call_codex_agent(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[dict],
+        *,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> LLMResponse:
+        """Call Codex CLI as a structured JSON planner for the existing Agent loop."""
+        if self._agent_cli_backend is None:
+            return LLMResponse(content="Codex CLI Agent backend is not initialized", provider="error")
+
+        payload = {
+            "messages": self._codex_serializable_messages(messages),
+            "tools": tools,
+            "response_contract": {
+                "tool_calls": {
+                    "type": "tool_calls",
+                    "tool_calls": [
+                        {
+                            "name": "one of the provided tool function names",
+                            "arguments": "JSON object matching the tool schema",
+                        }
+                    ],
+                    "content": "optional short context",
+                },
+                "final": {
+                    "type": "final",
+                    "content": "final answer for the user",
+                },
+            },
+        }
+        generation_config = {
+            "call_type": "agent",
+            "temperature": self._get_temperature() if temperature is None else temperature,
+        }
+        if max_tokens is not None:
+            generation_config["max_tokens"] = max_tokens
+        if timeout is not None:
+            generation_config["timeout"] = timeout
+
+        try:
+            result = self._agent_cli_backend.generate(
+                _safe_json_dumps(payload),
+                generation_config,
+                system_prompt=_CODEX_AGENT_SYSTEM_PROMPT,
+                audit_context={"call_type": "agent", "backend": CODEX_CLI_BACKEND_ID},
+            )
+        except GenerationError as exc:
+            logger.error("Codex CLI Agent call failed: %s", exc.message)
+            return LLMResponse(
+                content=f"Codex CLI Agent backend error: {exc.message}",
+                provider="error",
+                model=CODEX_CLI_BACKEND_ID,
+                raw={"details": exc.details, "error_code": exc.error_code.value},
+            )
+        except Exception as exc:
+            logger.exception("Unexpected Codex CLI Agent call failure")
+            return LLMResponse(
+                content=(
+                    "Codex CLI Agent backend error: "
+                    f"{redact_diagnostic_text(str(exc), limit=200)}"
+                ),
+                provider="error",
+                model=CODEX_CLI_BACKEND_ID,
+            )
+
+        try:
+            parsed = _extract_first_json_object(result.text)
+            return self._parse_codex_agent_response(parsed, tools, result)
+        except Exception as exc:
+            logger.error("Invalid Codex CLI Agent response: %s", exc)
+            return LLMResponse(
+                content=(
+                    "Codex CLI Agent backend returned invalid structured JSON: "
+                    f"{redact_diagnostic_text(str(exc), limit=200)}"
+                ),
+                provider="error",
+                model=CODEX_CLI_BACKEND_ID,
+                usage=result.usage,
+                raw={
+                    "text_preview": redact_diagnostic_text(result.text, limit=500),
+                    "diagnostics": result.diagnostics,
+                },
+            )
+
+    @staticmethod
+    def _codex_serializable_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        serializable: List[Dict[str, Any]] = []
+        for message in messages:
+            item: Dict[str, Any] = {
+                "role": message.get("role"),
+                "content": message.get("content"),
+            }
+            for key in (
+                "name",
+                "tool_call_id",
+                "tool_calls",
+                TRACE_PROVIDER_KEY,
+                TRACE_MODEL_KEY,
+            ):
+                if key in message:
+                    item[key] = message[key]
+            serializable.append(json.loads(_safe_json_dumps(item)))
+        return serializable
+
+    @staticmethod
+    def _tool_name_from_declaration(tool: Dict[str, Any]) -> str:
+        if not isinstance(tool, dict):
+            return ""
+        function = tool.get("function")
+        if isinstance(function, dict):
+            return str(function.get("name") or "").strip()
+        return str(tool.get("name") or "").strip()
+
+    def _parse_codex_agent_response(
+        self,
+        payload: Dict[str, Any],
+        tools: List[dict],
+        result: Any,
+    ) -> LLMResponse:
+        response_type = str(payload.get("type") or "").strip().lower()
+        if response_type in {"final", "answer"}:
+            content = payload.get("content")
+            if content is None:
+                content = payload.get("answer")
+            content_text = str(content or "").strip()
+            if not content_text:
+                raise ValueError("final response content is empty")
+            return LLMResponse(
+                content=content_text,
+                usage=result.usage,
+                provider=CODEX_CLI_BACKEND_ID,
+                model=CODEX_CLI_BACKEND_ID,
+                raw={"diagnostics": result.diagnostics},
+            )
+
+        if response_type not in {"tool_calls", "tools", "tool_call"}:
+            raise ValueError("response type must be final or tool_calls")
+        raw_tool_calls = payload.get("tool_calls")
+        if raw_tool_calls is None and "tool_call" in payload:
+            raw_tool_calls = [payload["tool_call"]]
+        if not isinstance(raw_tool_calls, list) or not raw_tool_calls:
+            raise ValueError("tool_calls must be a non-empty list")
+
+        allowed_tools = {
+            name for name in (self._tool_name_from_declaration(tool) for tool in tools) if name
+        }
+        if not allowed_tools:
+            raise ValueError("Codex CLI requested tool_calls but no tools were provided")
+
+        tool_calls: List[ToolCall] = []
+        invalid_tools: List[str] = []
+        for item in raw_tool_calls:
+            if not isinstance(item, dict):
+                raise ValueError("each tool call must be an object")
+            name = str(item.get("name") or item.get("tool_name") or "").strip()
+            if not name:
+                raise ValueError("tool call name is required")
+            if name not in allowed_tools:
+                invalid_tools.append(name)
+                continue
+            arguments = _normalize_tool_arguments(
+                item.get("arguments") if "arguments" in item else item.get("args")
+            )
+            tool_calls.append(ToolCall(
+                id=str(item.get("id") or f"codex_{uuid.uuid4().hex[:10]}"),
+                name=name,
+                arguments=arguments,
+                provider_specific_fields={"backend": CODEX_CLI_BACKEND_ID},
+            ))
+
+        if invalid_tools:
+            raise ValueError(
+                "unknown tool requested: "
+                + ", ".join(sorted(set(invalid_tools)))
+                + "; allowed tools: "
+                + ", ".join(sorted(allowed_tools))
+            )
+        if not tool_calls:
+            raise ValueError("no valid tool calls returned")
+
+        content = payload.get("content")
+        return LLMResponse(
+            content=str(content).strip() if content is not None else None,
+            tool_calls=tool_calls,
+            usage=result.usage,
+            provider=CODEX_CLI_BACKEND_ID,
+            model=CODEX_CLI_BACKEND_ID,
+            raw={"diagnostics": result.diagnostics},
+        )
 
     @staticmethod
     def _get_model_provider(model: str) -> str:

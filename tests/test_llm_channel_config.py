@@ -403,12 +403,12 @@ class LLMChannelConfigTestCase(unittest.TestCase):
 
     @patch("src.config.setup_env")
     @patch.object(Config, "_parse_litellm_yaml", return_value=[])
-    def test_agent_generation_backend_local_cli_is_unavailable_even_with_safe_route(
+    def test_agent_generation_backend_non_codex_local_cli_is_unavailable_even_with_safe_route(
         self,
         _mock_parse_yaml,
         _mock_setup_env,
     ) -> None:
-        for backend in sorted(GENERATION_ONLY_BACKEND_IDS):
+        for backend in sorted(GENERATION_ONLY_BACKEND_IDS - {"codex_cli"}):
             with self.subTest(backend=backend):
                 env = {
                     "AGENT_MODE": "true",
@@ -424,6 +424,23 @@ class LLMChannelConfigTestCase(unittest.TestCase):
                     config = Config._load_from_env()
 
                 self.assertFalse(config.is_agent_available())
+
+    @patch("src.config.setup_env")
+    @patch.object(Config, "_parse_litellm_yaml", return_value=[])
+    def test_agent_generation_backend_codex_cli_is_available(
+        self,
+        _mock_parse_yaml,
+        _mock_setup_env,
+    ) -> None:
+        env = {
+            "AGENT_MODE": "true",
+            "AGENT_GENERATION_BACKEND": "codex_cli",
+        }
+
+        with patch.dict(os.environ, env, clear=True):
+            config = Config._load_from_env()
+
+        self.assertTrue(config.is_agent_available())
 
     @patch("src.config.setup_env")
     @patch.object(Config, "_parse_litellm_yaml", return_value=[])

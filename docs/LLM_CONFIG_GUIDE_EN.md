@@ -45,7 +45,7 @@ AGENT_GENERATION_BACKEND=auto
 - Local CLI usage is normally unavailable. DSA does not persist fake 0-token, fake cost, or fake cache telemetry.
 - Local CLI execution has hard caps: `GENERATION_BACKEND_TIMEOUT_SECONDS` max `3600`, `GENERATION_BACKEND_MAX_OUTPUT_BYTES` max `33554432`, `GENERATION_BACKEND_MAX_CONCURRENCY` max `16`, and `LOCAL_CLI_BACKEND_MAX_CONCURRENCY` max `4`. Diagnostic stdout/stderr plus the final response are counted together; for `--output-last-message` presets, the final response duplicated to stdout is not counted twice and is not exposed in `stdout_preview`.
 - Local CLI default concurrency is 1. Effective local CLI concurrency is `min(LOCAL_CLI_BACKEND_MAX_CONCURRENCY, GENERATION_BACKEND_MAX_CONCURRENCY)` and does not inherit `MAX_WORKERS`.
-- `AGENT_GENERATION_BACKEND=auto` does not inherit local CLI values from `GENERATION_BACKEND`; Agent tool calling remains on LiteLLM. The Web settings page only exposes `auto|litellm`; a hand-written `AGENT_GENERATION_BACKEND=codex_cli|claude_code_cli|opencode_cli` does not enable Agent text-only mode and returns an explicit unsupported tool-calling diagnostic.
+- `AGENT_GENERATION_BACKEND=auto` inherits the Codex CLI structured tool-call adapter when `GENERATION_BACKEND=codex_cli` and `AGENT_LITELLM_MODEL` is not set. You can also set `AGENT_GENERATION_BACKEND=codex_cli` explicitly. This adapter requires Codex CLI to return `final` / `tool_calls` JSON and DSA executes the existing Agent tools; it is not native Codex tool calling. The Web settings page exposes `auto|litellm|codex_cli`; `claude_code_cli` / `opencode_cli` still do not support Agent tool calling and return an explicit unsupported tool-calling diagnostic when hand-written.
 
 ### Local CLI Privacy And Boundaries
 

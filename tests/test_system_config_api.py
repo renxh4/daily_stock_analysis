@@ -159,8 +159,8 @@ class SystemConfigApiTestCase(unittest.TestCase):
             {"min": 1, "max": 4},
         )
         agent_schema = item_map["AGENT_GENERATION_BACKEND"]["schema"]
-        self.assertEqual(agent_schema["validation"]["enum"], ["auto", "litellm"])
-        self.assertNotIn("codex_cli", {option["value"] for option in agent_schema["options"]})
+        self.assertEqual(agent_schema["validation"]["enum"], ["auto", "litellm", "codex_cli"])
+        self.assertIn("codex_cli", {option["value"] for option in agent_schema["options"]})
         self.assertNotIn("claude_code_cli", {option["value"] for option in agent_schema["options"]})
         self.assertNotIn("opencode_cli", {option["value"] for option in agent_schema["options"]})
         generation_schema = item_map["GENERATION_BACKEND"]["schema"]
