@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] A 股个股分析遇到空 `belong_boards` 占位时会继续补查所属板块，关联板块模块在已有板块时稳定展示；对应涨跌幅缺失时只显示板块，不再输出占位涨跌幅。
 - [修复] 大盘复盘在 LLM 标题漂移或正文缺少板块段时，会从结构化 `sectors` 兜底渲染板块表，避免 Web 与推送报告偶发缺少板块主线。
 - [新功能] Ask-Stock Agent 新增 Codex CLI 结构化工具调用适配器，支持 `AGENT_GENERATION_BACKEND=codex_cli` 以及 `GENERATION_BACKEND=codex_cli` 下的 `auto` 继承。
+- [新功能] AlphaSift 选股新增 DSA 自定义策略目录合并：默认把 `data/alphasift_strategies/*.yaml` 与内置策略合并后加载，并新增“强趋势中段捕捉”策略用于寻找类似雅克科技 2026-06-08 至 2026-06-30 的趋势中段确认形态。
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
 <!-- 每条独立一行追加到本段末尾，无需分类标题，合并时冲突最小 -->

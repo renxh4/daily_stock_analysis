@@ -290,6 +290,66 @@ class AlphaSiftOpportunitiesApiTestCase(unittest.TestCase):
         self.assertEqual(payload["strategies"][0]["name"], "双低选股")
         self.assertEqual(payload["strategies"][1]["name"], "趋势质量")
 
+    def test_runtime_env_merges_bundled_and_dsa_custom_strategies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            package_root = root / "site-packages" / "alphasift"
+            package_strategies = package_root / "strategies"
+            custom_strategies = root / "custom_strategies"
+            runtime_strategies = root / "runtime_strategies"
+            package_strategies.mkdir(parents=True)
+            custom_strategies.mkdir()
+
+            (package_root / "__init__.py").write_text("", encoding="utf-8")
+            (package_strategies / "dual_low.yaml").write_text("name: dual_low\n", encoding="utf-8")
+            (package_strategies / "shared.yaml").write_text("name: bundled\n", encoding="utf-8")
+            (custom_strategies / "shared.yaml").write_text("name: custom\n", encoding="utf-8")
+            (custom_strategies / "strong_trend_midcatch.yaml").write_text(
+                "name: strong_trend_midcatch\n",
+                encoding="utf-8",
+            )
+            runtime_strategies.mkdir()
+            (runtime_strategies / "stale.yaml").write_text("name: stale\n", encoding="utf-8")
+
+            with (
+                patch.dict(os.environ, {"STRATEGIES_DIR": ""}, clear=False),
+                patch("src.services.alphasift_service.DSA_ALPHASIFT_CUSTOM_STRATEGIES_DIR", custom_strategies),
+                patch("src.services.alphasift_service.DSA_ALPHASIFT_RUNTIME_STRATEGIES_DIR", runtime_strategies),
+                patch(
+                    "src.services.alphasift_service.importlib.util.find_spec",
+                    return_value=SimpleNamespace(origin=str(package_root / "__init__.py")),
+                ),
+            ):
+                alphasift_service._prepare_alphasift_runtime_env()
+
+                self.assertEqual(os.environ["STRATEGIES_DIR"], str(runtime_strategies))
+                self.assertTrue((runtime_strategies / "dual_low.yaml").exists())
+                self.assertEqual((runtime_strategies / "shared.yaml").read_text(encoding="utf-8"), "name: custom\n")
+                self.assertTrue((runtime_strategies / "strong_trend_midcatch.yaml").exists())
+                self.assertFalse((runtime_strategies / "stale.yaml").exists())
+
+    def test_runtime_strategies_dir_follows_custom_alphasift_data_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.dict(os.environ, {"ALPHASIFT_DATA_DIR": tmpdir}, clear=False):
+                self.assertEqual(
+                    alphasift_service._alphasift_runtime_strategies_dir(),
+                    Path(tmpdir) / "runtime_strategies",
+                )
+
+    def test_strong_trend_midcatch_strategy_yaml_loads(self) -> None:
+        try:
+            from alphasift.strategy import load_strategy
+        except ModuleNotFoundError as exc:
+            self.skipTest(f"AlphaSift package unavailable: {exc}")
+
+        strategy = load_strategy(Path("data/alphasift_strategies/strong_trend_midcatch.yaml"))
+
+        self.assertEqual(strategy.name, "strong_trend_midcatch")
+        self.assertEqual(strategy.display_name, "强趋势中段捕捉")
+        self.assertTrue(strategy.screening.enabled)
+        self.assertEqual(strategy.screening.hard_filters.volume_ratio_20d_min, 0.85)
+        self.assertIn("中段确认", strategy.screening.ranking_hints)
+
     def test_hotspots_returns_alphasift_hotspot_summaries(self) -> None:
         config = self._config(enabled=True)
 

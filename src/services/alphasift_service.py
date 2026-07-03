@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -45,6 +46,8 @@ DSA_ALPHASIFT_SNAPSHOT_SOURCE_PRIORITY = "sina,efinance,akshare_em,em_datacenter
 DSA_ALPHASIFT_SNAPSHOT_SOURCE_PRIORITY_WITH_TUSHARE = "tushare,sina,efinance,akshare_em,em_datacenter"
 DSA_ALPHASIFT_CANDIDATE_CONTEXT_PROVIDERS = "news,fund_flow,announcement,quote"
 DSA_ALPHASIFT_DATA_DIR = Path("data") / "alphasift"
+DSA_ALPHASIFT_CUSTOM_STRATEGIES_DIR = Path("data") / "alphasift_strategies"
+DSA_ALPHASIFT_RUNTIME_STRATEGIES_DIR = DSA_ALPHASIFT_DATA_DIR / "runtime_strategies"
 DSA_ALPHASIFT_HOTSPOT_CACHE_PATH = DSA_ALPHASIFT_DATA_DIR / "hotspots.json"
 DSA_ALPHASIFT_HOTSPOT_HISTORY_PATH = DSA_ALPHASIFT_DATA_DIR / "hotspot.history.jsonl"
 DSA_ALPHASIFT_MIN_HOTSPOT_CACHE_COUNT = 3
@@ -106,6 +109,12 @@ def _alphasift_hotspot_cache_path() -> Path:
     if _env_text(os.getenv("ALPHASIFT_DATA_DIR")):
         return _resolve_alphasift_data_dir() / "hotspots.json"
     return DSA_ALPHASIFT_HOTSPOT_CACHE_PATH
+
+
+def _alphasift_runtime_strategies_dir() -> Path:
+    if _env_text(os.getenv("ALPHASIFT_DATA_DIR")):
+        return _resolve_alphasift_data_dir() / "runtime_strategies"
+    return DSA_ALPHASIFT_RUNTIME_STRATEGIES_DIR
 
 
 def _alphasift_hotspot_history_path() -> Path:
@@ -1584,7 +1593,33 @@ def _prepare_alphasift_runtime_env() -> None:
 
     package_strategies_dir = Path(spec.origin).resolve().parent / "strategies"
     if package_strategies_dir.is_dir():
+        custom_strategies_dir = DSA_ALPHASIFT_CUSTOM_STRATEGIES_DIR
+        if custom_strategies_dir.is_dir() and any(custom_strategies_dir.glob("*.yaml")):
+            os.environ["STRATEGIES_DIR"] = str(
+                _build_alphasift_runtime_strategies_dir(package_strategies_dir, custom_strategies_dir)
+            )
+            return
         os.environ["STRATEGIES_DIR"] = str(package_strategies_dir)
+
+
+def _build_alphasift_runtime_strategies_dir(package_dir: Path, custom_dir: Path) -> Path:
+    runtime_dir = _alphasift_runtime_strategies_dir()
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    source_files: dict[str, Path] = {}
+    for source_dir in (package_dir, custom_dir):
+        for filepath in sorted(source_dir.glob("*.yaml")):
+            source_files[filepath.name] = filepath
+
+    expected_names = set(source_files)
+    for stale_file in runtime_dir.glob("*.yaml"):
+        if stale_file.name not in expected_names:
+            stale_file.unlink()
+
+    for name, source_path in source_files.items():
+        shutil.copy2(source_path, runtime_dir / name)
+
+    return runtime_dir
 
 
 def _get_dsa_adapter() -> Any:

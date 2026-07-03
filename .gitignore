@@ -54,7 +54,9 @@ env/
 .cursorrules
 
 # 数据和日志
-/data/
+/data/*
+!/data/alphasift_strategies/
+!/data/alphasift_strategies/*.yaml
 /.llm_usage_hmac_secret
 **/.llm_usage_hmac_secret
 logs/

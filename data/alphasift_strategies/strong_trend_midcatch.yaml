@@ -1,0 +1,74 @@
+# 强趋势中段捕捉策略
+name: strong_trend_midcatch
+display_name: 强趋势中段捕捉
+description: 参考雅克科技 2026-06-08 至 2026-06-30 的走势，寻找已启动并在中段仍有趋势确认的候选
+version: "1.0"
+category: trend
+tags: [trend, momentum, breakout, mid_stage]
+
+screening:
+  enabled: true
+  market_scope: [cn]
+  hard_filters:
+    exclude_st: true
+    amount_min: 200000000
+    market_cap_min: 8000000000
+    turnover_rate_min: 2.0
+    volume_ratio_min: 1.0
+    change_pct_min: -5.5
+    change_pct_max: 10.0
+    price_min: 6
+    price_max: 300
+    require_price_above_ma20: true
+    signal_score_min: 42
+    macd_status_whitelist: [bullish, neutral]
+    breakout_20d_pct_min: -5.0
+    range_20d_pct_max: 70.0
+    volume_ratio_20d_min: 0.85
+    body_pct_min: -4.5
+  tech_weight: 0.7
+  factor_weights:
+    momentum: 0.38
+    activity: 0.18
+    liquidity: 0.16
+    stability: 0.10
+    theme_heat: 0.10
+    reversal: 0.04
+    size: 0.04
+  scoring_profile:
+    momentum_chase_start_pct: 8.8
+    momentum_chase_penalty_slope: 7.0
+    momentum_60d_overheat_pct: 90.0
+    activity_ideal_volume_ratio: 2.0
+    activity_high_volume_ratio: 8.0
+    activity_ideal_turnover_rate: 5.0
+    activity_high_turnover_rate: 22.0
+    stability_hot_change_pct: 9.8
+    stability_high_volatility_pct: 45.0
+    theme_heat_overheat_score: 95.0
+  risk_profile:
+    chase_change_pct: 10.0
+    abnormal_volume_ratio: 9.0
+    high_turnover_rate: 25.0
+    weak_signal_score: 35.0
+  portfolio_profile:
+    max_same_bucket: 1
+    concentration_penalty: 5.0
+    buckets:
+      半导体材料: [半导体, 芯片, 存储, 光刻胶, 电子化学品, 材料]
+      AI算力: [AI算力, 算力, 数据中心, 服务器, 光模块]
+      新能源: [新能源, 光伏, 锂电, 电池, 储能]
+      周期资源: [有色, 黄金, 稀土, 化工, 煤炭]
+      机器人: [机器人, 减速器, 执行器, 伺服]
+  scorecard_profile:
+    capital_confirmed_bonus: 2.0
+    volume_spike_ratio: 8.0
+    hot_money_activity_min: 96.0
+    hot_money_penalty: 1.2
+  ranking_hints: |
+    优先关注：
+    1. 不要求启动首日捕捉，重点寻找已经站上 MA20、MA5/MA10 抬升后的中段确认
+    2. 允许 20 日新高附近或浅回踩后的继续走强，避免因为 volume_ratio_20d 未明显放大而过早排除
+    3. 关注半导体材料、存储、电子化学品、涨价或产业链事件等真实题材催化
+    4. 避免连续一字板、极端换手、单日尾盘脉冲和明显缩量滞涨的候选
+  max_output: 5
