@@ -829,6 +829,8 @@ class Config:
     # === 新闻与分析筛选配置 ===
     news_max_age_days: int = 3   # 新闻最大时效（天）
     news_strategy_profile: str = "short"  # 新闻窗口策略档位：ultra_short/short/medium/long
+    codex_news_fallback_enabled: bool = False  # 常规新闻源无结果时启用 Codex CLI 最后兜底
+    codex_news_fallback_search_mode: str = "cached"  # Codex CLI 新闻兜底搜索模式：cached/live
     news_intel_retention_days: int = 30  # 本地资讯池保留天数
     news_intel_fetch_timeout_sec: float = 8.0  # 单个资讯源拉取超时
     news_intel_max_items_per_source: int = 50  # 单次每个资讯源最多采集条数
@@ -1538,6 +1540,19 @@ class Config:
             os.getenv('SEARXNG_PUBLIC_INSTANCES_ENABLED'),
             default=True,
         )
+        codex_news_fallback_enabled = parse_env_bool(
+            os.getenv('CODEX_NEWS_FALLBACK_ENABLED'),
+            default=False,
+        )
+        codex_news_fallback_search_mode = (
+            os.getenv('CODEX_NEWS_FALLBACK_SEARCH_MODE', 'cached').strip().lower()
+        )
+        if codex_news_fallback_search_mode not in {'cached', 'live'}:
+            logger.warning(
+                "CODEX_NEWS_FALLBACK_SEARCH_MODE '%s' invalid, fallback to 'cached'",
+                codex_news_fallback_search_mode,
+            )
+            codex_news_fallback_search_mode = 'cached'
 
         # 企微消息类型与最大字节数逻辑
         wechat_msg_type = os.getenv('WECHAT_MSG_TYPE', 'markdown')
@@ -1696,6 +1711,8 @@ class Config:
             serpapi_keys=serpapi_keys,
             searxng_base_urls=searxng_base_urls,
             searxng_public_instances_enabled=searxng_public_instances_enabled,
+            codex_news_fallback_enabled=codex_news_fallback_enabled,
+            codex_news_fallback_search_mode=codex_news_fallback_search_mode,
             social_sentiment_api_key=os.getenv('SOCIAL_SENTIMENT_API_KEY') or None,
             social_sentiment_api_url=os.getenv('SOCIAL_SENTIMENT_API_URL', 'https://api.adanos.org').rstrip('/'),
             news_max_age_days=parse_env_int(os.getenv('NEWS_MAX_AGE_DAYS'), 3, field_name='NEWS_MAX_AGE_DAYS', minimum=1),
@@ -2651,6 +2668,7 @@ class Config:
             or self.brave_api_keys
             or self.serpapi_keys
             or self.has_searxng_enabled()
+            or self.codex_news_fallback_enabled
         )
 
     def is_agent_available(self) -> bool:

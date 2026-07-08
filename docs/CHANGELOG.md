@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] A 股个股分析遇到空 `belong_boards` 占位时会继续补查所属板块，关联板块模块在已有板块时稳定展示；对应涨跌幅缺失时只显示板块，不再输出占位涨跌幅。
 - [修复] 大盘复盘在 LLM 标题漂移或正文缺少板块段时，会从结构化 `sectors` 兜底渲染板块表，避免 Web 与推送报告偶发缺少板块主线。
 - [新功能] Ask-Stock Agent 新增 Codex CLI 结构化工具调用适配器，支持 `AGENT_GENERATION_BACKEND=codex_cli` 以及 `GENERATION_BACKEND=codex_cli` 下的 `auto` 继承。
+- [新功能] AlphaSift 选股在未配置 LiteLLM 模型/key/channel/YAML 且显式选择 `codex_cli` 后，可临时接入本机 Codex CLI 执行 LLM 重排，失败时继续降级为本地因子排序。
 - [新功能] AlphaSift 选股新增 DSA 自定义策略目录合并：默认把 `data/alphasift_strategies/*.yaml` 与内置策略合并后加载，并新增“强趋势中段捕捉”策略用于寻找类似雅克科技 2026-06-08 至 2026-06-30 的趋势中段确认形态。
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
@@ -28,7 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [新功能] #1743 Phase 4 新增 `claude_code_cli` generation-only 本地 CLI backend，保留 LiteLLM 默认路径、Agent 工具调用边界、per-preset extractor、最小 env allowlist 与结构化错误。
 - [新功能] #1743 Phase 4 新增 `opencode_cli` generation-only 本地 CLI backend，使用 OpenCode `run --format json --file` prompt-file 路径、JSON event extractor、Agent 边界和 provider credential 不接管约束。
 - [文档] #1743 Phase 4 同步本地 CLI backend 隐私/部署边界：local CLI 不是离线模型，Docker/CI/远端需自行安装登录，DSA 不读取 Claude/OpenCode credential 文件。
+- [新功能] 新闻搜索新增 `CODEX_NEWS_FALLBACK_ENABLED` / `CODEX_NEWS_FALLBACK_SEARCH_MODE`：常规搜索源无可用新闻时可调用本机 Codex CLI 返回带 URL 的结构化新闻兜底，并继续经过新闻时效和个股相关度过滤。
 - [新功能] 台股报告接入三大法人：tw 个股分析报告的 institution 区块改为展示 TWSE T86 / TPEx 三大法人原始买卖超净额（外资/投信/自营/合计，单位:股）；tw-only、严格 additive（A股/港股/美股/日韩股 offshore 流程字节不变）、fail-open（取不到数据维持 not_supported，绝不中断分析）；不接 Web、不派生 capital_flow_signal、不改评分权重或 schema。
+- [新功能] Web 新增 AI Berkshire 投研工作台，只读展示外部 skill pack 的 skills/prompts/tools/report 元数据与整合阶段，不执行外部脚本且不改变现有选股、报告、持仓和通知流程。
+- [新功能] AI Berkshire 投研工作台新增研究任务草稿生成：选择 skill 并输入标的后生成可复制 prompt，支持复制后打开问股，不自动调用 LLM 或外部脚本。
+- [新功能] AI Berkshire 投研工作台支持直接运行对应 Codex skill：通过后台任务调用本机 Codex CLI 只读沙箱执行，并在页面展示进度与最终结果。
 
 ## [3.24.1] - 2026-06-28
 

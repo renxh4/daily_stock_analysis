@@ -12,11 +12,12 @@ A股自选股智能分析系统 - 搜索服务模块
 """
 
 import logging
+import json
 import re
 import threading
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import List, Dict, Any, Optional, Tuple
@@ -38,6 +39,9 @@ from src.config import (
     normalize_news_strategy_profile,
     resolve_news_window_days,
 )
+from src.llm.backend_registry import CODEX_CLI_BACKEND_ID
+from src.llm.generation_backend import GenerationError
+from src.llm.local_cli_backend import CODEX_CLI_PRESET, LocalCliGenerationBackend
 from src.services.run_diagnostics import record_provider_run, record_provider_run_started
 
 logger = logging.getLogger(__name__)
@@ -2253,6 +2257,8 @@ class SearchService:
         "上门", "同城", "预约", "套餐", "包夜", "大保健",
         "推油", "联系", "咨询", "加微信", "加qq", "vip",
     )
+    _CODEX_NEWS_FALLBACK_PROVIDER = "CodexCLI"
+    _CODEX_NEWS_FALLBACK_SEARCH_MODES = {"cached", "live"}
 
     def __init__(
         self,
@@ -2266,6 +2272,9 @@ class SearchService:
         searxng_public_instances_enabled: bool = True,
         news_max_age_days: int = 3,
         news_strategy_profile: str = "short",
+        codex_news_fallback_enabled: bool = False,
+        codex_news_fallback_search_mode: str = "cached",
+        codex_news_fallback_config: Optional[Any] = None,
     ):
         """
         初始化搜索服务
@@ -2281,6 +2290,9 @@ class SearchService:
             searxng_public_instances_enabled: 未配置自建实例时，是否自动使用公共 SearXNG 实例
             news_max_age_days: 新闻最大时效（天）
             news_strategy_profile: 新闻窗口策略档位（ultra_short/short/medium/long）
+            codex_news_fallback_enabled: 常规新闻源无结果时，是否用 Codex CLI 做最后兜底
+            codex_news_fallback_search_mode: Codex CLI 搜索模式（cached/live）
+            codex_news_fallback_config: 传给本地 CLI backend 的运行配置对象
         """
         self._providers: List[BaseSearchProvider] = []
         self.news_max_age_days = max(1, news_max_age_days)
@@ -2299,6 +2311,16 @@ class SearchService:
             self.news_strategy_profile,
             NEWS_STRATEGY_WINDOWS["short"],
         )
+        self.codex_news_fallback_enabled = bool(codex_news_fallback_enabled)
+        raw_codex_mode = (codex_news_fallback_search_mode or "cached").strip().lower()
+        if raw_codex_mode not in self._CODEX_NEWS_FALLBACK_SEARCH_MODES:
+            logger.warning(
+                "CODEX_NEWS_FALLBACK_SEARCH_MODE '%s' 无效，已回退为 'cached'",
+                codex_news_fallback_search_mode,
+            )
+            raw_codex_mode = "cached"
+        self.codex_news_fallback_search_mode = raw_codex_mode
+        self._codex_news_fallback_config = codex_news_fallback_config
 
         # 初始化搜索引擎（按优先级排序）
         # 1. Bocha 优先（中文搜索优化，AI摘要）
@@ -2343,7 +2365,13 @@ class SearchService:
             self._providers.insert(0, AnspireSearchProvider(anspire_keys))
             logger.info(f"已配置 Anspire Search 搜索，共 {len(anspire_keys)} 个 API Key")
             
-        if not self._providers:
+        if self.codex_news_fallback_enabled:
+            logger.info(
+                "已启用 Codex CLI 新闻兜底，search_mode=%s",
+                self.codex_news_fallback_search_mode,
+            )
+
+        if not self._providers and not self.codex_news_fallback_enabled:
             logger.warning("未配置任何搜索能力，新闻搜索功能将不可用")
 
         # In-memory search result cache: {cache_key: (timestamp, SearchResponse)}
@@ -2502,7 +2530,7 @@ class SearchService:
     @property
     def is_available(self) -> bool:
         """检查是否有可用的搜索引擎"""
-        return any(p.is_available for p in self._providers)
+        return any(p.is_available for p in self._providers) or self.codex_news_fallback_enabled
 
     def _cache_key(self, query: str, max_results: int, days: int) -> str:
         """Build a cache key from query parameters."""
@@ -2582,6 +2610,336 @@ class SearchService:
         """Apply light overfetch before time filtering to avoid sparse outputs."""
         target = max(1, int(max_results))
         return max(target, min(target * cls.NEWS_OVERSAMPLE_FACTOR, cls.NEWS_OVERSAMPLE_MAX))
+
+    @staticmethod
+    def _valid_http_url(value: Any) -> str:
+        url = str(value or "").strip()
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        return url
+
+    @staticmethod
+    def _extract_first_json_object(text: str) -> Dict[str, Any]:
+        """Extract one JSON object from local CLI output."""
+        raw = (text or "").strip()
+        if not raw:
+            return {}
+
+        fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", raw, flags=re.IGNORECASE | re.DOTALL)
+        if fence:
+            raw = fence.group(1).strip()
+
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
+        except json.JSONDecodeError:
+            pass
+
+        start = raw.find("{")
+        if start < 0:
+            return {}
+
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(raw)):
+            char = raw[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    candidate = raw[start:index + 1]
+                    try:
+                        parsed = json.loads(candidate)
+                    except json.JSONDecodeError:
+                        return {}
+                    return parsed if isinstance(parsed, dict) else {}
+
+        return {}
+
+    @classmethod
+    def _codex_news_payload_to_response(
+        cls,
+        *,
+        payload: Dict[str, Any],
+        query: str,
+        max_results: int,
+        search_time: float,
+    ) -> SearchResponse:
+        raw_items = payload.get("results")
+        if not isinstance(raw_items, list):
+            raw_items = []
+
+        results: List[SearchResult] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                continue
+
+            title = str(
+                raw_item.get("title")
+                or raw_item.get("headline")
+                or ""
+            ).strip()
+            url = cls._valid_http_url(raw_item.get("url") or raw_item.get("link"))
+            if not title or not url:
+                continue
+
+            parsed_url = urlparse(url)
+            source = str(raw_item.get("source") or parsed_url.netloc or "").strip()
+            snippet = str(
+                raw_item.get("summary")
+                or raw_item.get("snippet")
+                or raw_item.get("description")
+                or title
+            ).strip()
+            published_date = str(
+                raw_item.get("published_at")
+                or raw_item.get("published_date")
+                or raw_item.get("date")
+                or ""
+            ).strip() or None
+
+            results.append(
+                SearchResult(
+                    title=title,
+                    snippet=snippet[:500],
+                    url=url,
+                    source=source,
+                    published_date=published_date,
+                )
+            )
+            if len(results) >= max_results:
+                break
+
+        error_message = None
+        if not results:
+            error_message = str(
+                payload.get("error")
+                or payload.get("reason")
+                or "Codex CLI 未返回带 URL 的可验证新闻"
+            )
+
+        return SearchResponse(
+            query=query,
+            results=results,
+            provider=cls._CODEX_NEWS_FALLBACK_PROVIDER,
+            success=bool(results),
+            error_message=error_message,
+            search_time=search_time,
+        )
+
+    def _codex_news_fallback_backend(self) -> LocalCliGenerationBackend:
+        preset = CODEX_CLI_PRESET
+        if self.codex_news_fallback_search_mode == "live":
+            argv = tuple(preset.argv)
+            if argv and argv[-1] == "-":
+                argv = (*argv[:-1], "--search", argv[-1])
+            else:
+                argv = (*argv, "--search")
+            preset = replace(
+                preset,
+                argv=argv,
+                display_name="Codex CLI News Fallback",
+                contract_args=(*preset.contract_args, "--search"),
+            )
+
+        return LocalCliGenerationBackend(
+            self._codex_news_fallback_config or object(),
+            preset_id=CODEX_CLI_BACKEND_ID,
+            preset=preset,
+        )
+
+    @staticmethod
+    def _codex_news_fallback_system_prompt() -> str:
+        return (
+            "你是股票新闻检索助手。只返回 JSON 对象，不要 Markdown、解释或多余文本。"
+            "只能返回你能够给出真实来源 URL 的新闻、公告或可信财经报道；不要编造标题、URL、发布时间或来源。"
+            "如果无法核验来源，返回 {\"results\": [], \"error\": \"reason\"}。"
+        )
+
+    def _codex_news_fallback_prompt(
+        self,
+        *,
+        query: str,
+        stock_code: str,
+        stock_name: str,
+        search_days: int,
+        max_results: int,
+    ) -> str:
+        today = datetime.now().date().isoformat()
+        return (
+            f"请检索 {stock_name}({stock_code}) 最近 {search_days} 天内的相关新闻或公告。\n"
+            f"当前日期: {today}\n"
+            f"搜索查询: {query}\n"
+            f"最多返回 {max_results} 条。优先公司公告、交易所披露、主流财经媒体和与该股票直接相关的新闻。\n"
+            "返回 JSON schema:\n"
+            "{\n"
+            "  \"results\": [\n"
+            "    {\n"
+            "      \"title\": \"新闻标题\",\n"
+            "      \"url\": \"https://...\",\n"
+            "      \"source\": \"来源名称或域名\",\n"
+            "      \"published_at\": \"YYYY-MM-DD\",\n"
+            "      \"summary\": \"不超过120字的摘要\"\n"
+            "    }\n"
+            "  ],\n"
+            "  \"error\": \"无结果时说明原因\"\n"
+            "}\n"
+            "约束: results 中每条都必须有 http 或 https URL；不确定发布时间时 published_at 置空字符串。"
+        )
+
+    def _search_codex_cli_news_fallback(
+        self,
+        *,
+        query: str,
+        stock_code: str,
+        stock_name: str,
+        max_results: int,
+        search_days: int,
+        prefer_chinese: bool,
+        operation: str,
+        log_scope: str,
+    ) -> Optional[SearchResponse]:
+        if not self.codex_news_fallback_enabled:
+            return None
+
+        provider = self._CODEX_NEWS_FALLBACK_PROVIDER
+        started_at = time.monotonic()
+        record_provider_run_started(
+            data_type="news_search",
+            provider=provider,
+            operation=operation,
+        )
+
+        try:
+            backend = self._codex_news_fallback_backend()
+            result = backend.generate(
+                self._codex_news_fallback_prompt(
+                    query=query,
+                    stock_code=stock_code,
+                    stock_name=stock_name,
+                    search_days=search_days,
+                    max_results=max_results,
+                ),
+                {"temperature": 0, "max_tokens": 1600},
+                system_prompt=self._codex_news_fallback_system_prompt(),
+                stream=False,
+                audit_context={
+                    "operation": operation,
+                    "stock_code": stock_code,
+                    "stock_name": stock_name,
+                },
+            )
+        except GenerationError as exc:
+            self._record_news_search_run(
+                provider=provider,
+                operation=operation,
+                success=False,
+                latency_ms=self._elapsed_ms(started_at),
+                error_type=str(getattr(exc, "error_code", type(exc).__name__)),
+                error_message=exc,
+            )
+            logger.warning("Codex CLI 新闻兜底失败: %s", exc)
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=provider,
+                success=False,
+                error_message=f"Codex CLI 新闻兜底失败: {exc}",
+                search_time=time.monotonic() - started_at,
+            )
+        except Exception as exc:
+            self._record_news_search_run(
+                provider=provider,
+                operation=operation,
+                success=False,
+                latency_ms=self._elapsed_ms(started_at),
+                error_type=type(exc).__name__,
+                error_message=exc,
+            )
+            logger.warning("Codex CLI 新闻兜底异常: %s", exc)
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=provider,
+                success=False,
+                error_message=f"Codex CLI 新闻兜底异常: {exc}",
+                search_time=time.monotonic() - started_at,
+            )
+
+        search_time = time.monotonic() - started_at
+        payload = self._extract_first_json_object(result.text)
+        if not payload:
+            response = SearchResponse(
+                query=query,
+                results=[],
+                provider=provider,
+                success=False,
+                error_message="Codex CLI 返回非 JSON 新闻结果",
+                search_time=search_time,
+            )
+        else:
+            response = self._codex_news_payload_to_response(
+                payload=payload,
+                query=query,
+                max_results=max_results,
+                search_time=search_time,
+            )
+
+        if response.success and response.results:
+            filtered_response = self._filter_news_response(
+                response,
+                search_days=search_days,
+                max_results=max_results,
+                log_scope=f"{log_scope}:codex_cli",
+            )
+            language_response, _preferred_count = self._prioritize_news_language(
+                filtered_response,
+                prefer_chinese=prefer_chinese,
+            )
+            ranked_response = self._rank_news_response(
+                language_response,
+                stock_code=stock_code,
+                stock_name=stock_name,
+                prefer_chinese=prefer_chinese,
+                max_results=max_results,
+                log_scope=f"{log_scope}:codex_cli",
+            )
+            admitted_response = self._filter_ranked_news_for_context(
+                ranked_response,
+                log_scope=f"{log_scope}:codex_cli",
+            )
+            response = self._limit_search_response(admitted_response, max_results=max_results)
+
+        record_count = len(response.results or [])
+        self._record_news_search_run(
+            provider=provider,
+            operation=operation,
+            success=bool(response.success and record_count),
+            latency_ms=self._elapsed_ms(started_at),
+            record_count=record_count,
+            error_type=None if record_count else "NoUsableNews",
+            error_message=None if record_count else response.error_message,
+        )
+
+        if record_count:
+            logger.info("Codex CLI 新闻兜底返回 %s 条可用结果", record_count)
+        else:
+            logger.info("Codex CLI 新闻兜底未返回可用结果: %s", response.error_message)
+        return response
 
     @staticmethod
     def _append_unique(values: List[str], value: Optional[str]) -> None:
@@ -3849,6 +4207,20 @@ class SearchService:
                 self._put_cache(cache_key, best_ranked_response)
                 return best_ranked_response
 
+            codex_response = self._search_codex_cli_news_fallback(
+                query=query,
+                stock_code=stock_code,
+                stock_name=stock_name,
+                max_results=max_results,
+                search_days=search_days,
+                prefer_chinese=prefer_chinese,
+                operation="search_stock_news_codex_fallback",
+                log_scope=f"{stock_code}:stock_news",
+            )
+            if codex_response and codex_response.success and codex_response.results:
+                self._put_cache(cache_key, codex_response)
+                return codex_response
+
             if had_provider_success:
                 return SearchResponse(
                     query=query,
@@ -3864,7 +4236,14 @@ class SearchService:
                 results=[],
                 provider="None",
                 success=False,
-                error_message="所有搜索引擎都不可用或搜索失败"
+                error_message=(
+                    "所有搜索引擎都不可用或搜索失败"
+                    + (
+                        f"；{codex_response.error_message}"
+                        if codex_response and codex_response.error_message
+                        else ""
+                    )
+                )
             )
         finally:
             if cache_owner and cache_event is not None:
@@ -4162,6 +4541,24 @@ class SearchService:
             
             # 短暂延迟避免请求过快
             time.sleep(0.5)
+
+        latest_response = results.get('latest_news')
+        if latest_response is None or not latest_response.results:
+            latest_query = search_dimensions[0]['query'] if search_dimensions else (
+                f"{stock_name} {stock_code} 最新 新闻"
+            )
+            codex_response = self._search_codex_cli_news_fallback(
+                query=latest_query,
+                stock_code=stock_code,
+                stock_name=stock_name,
+                max_results=target_per_dimension,
+                search_days=search_days,
+                prefer_chinese=self._should_prefer_chinese_news(stock_code, stock_name),
+                operation="search_comprehensive_intel_codex_fallback",
+                log_scope=f"{stock_code}:latest_news",
+            )
+            if codex_response and codex_response.success and codex_response.results:
+                results['latest_news'] = codex_response
         
         return results
     
@@ -4456,6 +4853,17 @@ def get_search_service() -> SearchService:
                     searxng_public_instances_enabled=config.searxng_public_instances_enabled,
                     news_max_age_days=config.news_max_age_days,
                     news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
+                    codex_news_fallback_enabled=getattr(
+                        config,
+                        "codex_news_fallback_enabled",
+                        False,
+                    ),
+                    codex_news_fallback_search_mode=getattr(
+                        config,
+                        "codex_news_fallback_search_mode",
+                        "cached",
+                    ),
+                    codex_news_fallback_config=config,
                 )
     
     return _search_service

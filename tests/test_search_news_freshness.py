@@ -3,6 +3,7 @@
 Unit tests for strict news freshness filtering and strategy window logic (Issue #697).
 """
 
+import json
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -2141,6 +2142,98 @@ class SearchNewsFreshnessTestCase(unittest.TestCase):
             )
 
         self.assertIn("announcements", intel)
+
+    def test_search_stock_news_uses_codex_cli_fallback_when_regular_search_empty(self) -> None:
+        today = datetime.now().date().isoformat()
+        payload = {
+            "results": [
+                {
+                    "title": "雅克科技 002409 发布订单公告",
+                    "url": "https://example.com/002409-news",
+                    "source": "example.com",
+                    "published_at": today,
+                    "summary": "雅克科技披露新订单进展。",
+                }
+            ]
+        }
+        service = SearchService(
+            searxng_public_instances_enabled=False,
+            codex_news_fallback_enabled=True,
+            codex_news_fallback_config=SimpleNamespace(
+                generation_backend_timeout_seconds=30,
+                generation_backend_max_output_bytes=1048576,
+                generation_backend_max_concurrency=1,
+                local_cli_backend_max_concurrency=1,
+            ),
+        )
+
+        with patch("src.search_service.LocalCliGenerationBackend") as backend_cls:
+            backend_cls.return_value.generate.return_value = SimpleNamespace(
+                text=json.dumps(payload, ensure_ascii=False)
+            )
+            resp = service.search_stock_news("002409", "雅克科技", max_results=2)
+
+        self.assertTrue(resp.success)
+        self.assertEqual(resp.provider, "CodexCLI")
+        self.assertEqual([item.title for item in resp.results], ["雅克科技 002409 发布订单公告"])
+        backend_cls.return_value.generate.assert_called_once()
+
+    def test_search_stock_news_codex_cli_fallback_requires_url(self) -> None:
+        today = datetime.now().date().isoformat()
+        payload = {
+            "results": [
+                {
+                    "title": "雅克科技 002409 缺少链接的消息",
+                    "published_at": today,
+                    "summary": "没有来源 URL，不能作为可验证新闻。",
+                }
+            ]
+        }
+        service = SearchService(
+            searxng_public_instances_enabled=False,
+            codex_news_fallback_enabled=True,
+        )
+
+        with patch("src.search_service.LocalCliGenerationBackend") as backend_cls:
+            backend_cls.return_value.generate.return_value = SimpleNamespace(
+                text=json.dumps(payload, ensure_ascii=False)
+            )
+            resp = service.search_stock_news("002409", "雅克科技", max_results=2)
+
+        self.assertFalse(resp.success)
+        self.assertEqual(resp.provider, "None")
+        self.assertIn("Codex CLI 未返回带 URL", resp.error_message or "")
+
+    def test_search_comprehensive_intel_backfills_latest_news_with_codex_cli(self) -> None:
+        today = datetime.now().date().isoformat()
+        payload = {
+            "results": [
+                {
+                    "title": "雅克科技 002409 公告重大项目进展",
+                    "url": "https://example.com/002409-intel",
+                    "source": "example.com",
+                    "published_at": today,
+                    "summary": "雅克科技公告项目进展。",
+                }
+            ]
+        }
+        service = SearchService(
+            searxng_public_instances_enabled=False,
+            codex_news_fallback_enabled=True,
+        )
+
+        with patch("src.search_service.LocalCliGenerationBackend") as backend_cls:
+            backend_cls.return_value.generate.return_value = SimpleNamespace(
+                text=json.dumps(payload, ensure_ascii=False)
+            )
+            intel = service.search_comprehensive_intel("002409", "雅克科技", max_searches=3)
+
+        self.assertIn("latest_news", intel)
+        self.assertEqual(intel["latest_news"].provider, "CodexCLI")
+        self.assertEqual(
+            [item.title for item in intel["latest_news"].results],
+            ["雅克科技 002409 公告重大项目进展"],
+        )
 
     def test_effective_window_helper_has_no_side_effect(self) -> None:
         """_effective_news_window_days should not mutate stored news_window_days."""

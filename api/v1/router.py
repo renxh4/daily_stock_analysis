@@ -18,6 +18,7 @@ from api.v1.endpoints import (
     analysis,
     auth,
     backtest,
+    berkshire,
     decision_signals,
     health,
     history,
@@ -96,6 +97,12 @@ router.include_router(
     decision_signals.router,
     prefix="/decision-signals",
     tags=["DecisionSignals"]
+)
+
+router.include_router(
+    berkshire.router,
+    prefix="/berkshire",
+    tags=["Berkshire"]
 )
 
 router.include_router(

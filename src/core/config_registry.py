@@ -18,7 +18,7 @@ from src.config import (
 from src.notification_noise import NOTIFICATION_SEVERITIES
 from src.notification_routing import ROUTABLE_NOTIFICATION_CHANNELS
 
-SCHEMA_VERSION = "2026-06-29-claude-code-cli-backend"
+SCHEMA_VERSION = "2026-07-02-codex-news-fallback"
 
 _CATEGORY_DEFINITIONS: List[Dict[str, Any]] = [
     {
@@ -1142,6 +1142,58 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "options": [],
         "validation": {},
         "display_order": 53,
+    },
+    "CODEX_NEWS_FALLBACK_ENABLED": {
+        "title": "Codex News Fallback",
+        "description": "Use Codex CLI as the final news-search fallback only when regular search providers return no usable news. Requires a locally installed and logged-in Codex CLI.",
+        "category": "data_source",
+        "data_type": "boolean",
+        "ui_control": "switch",
+        "is_sensitive": False,
+        "is_required": False,
+        "is_editable": True,
+        "default_value": "false",
+        "options": [],
+        "validation": {},
+        "display_order": 54,
+        "help_key": "settings.data_source.search_api_keys",
+        "examples": [
+            "CODEX_NEWS_FALLBACK_ENABLED=false",
+            "CODEX_NEWS_FALLBACK_ENABLED=true",
+        ],
+        "docs": [
+            {
+                "label": "完整指南：搜索服务配置",
+                "href": "https://github.com/ZhuLinsen/daily_stock_analysis/blob/main/docs/full-guide.md#搜索服务配置",
+            },
+        ],
+        "warning_codes": ["codex_cli_quota", "local_cli_required"],
+    },
+    "CODEX_NEWS_FALLBACK_SEARCH_MODE": {
+        "title": "Codex News Search Mode",
+        "description": "Codex CLI news fallback search mode. cached uses the default Codex CLI search behavior; live adds --search and requires Codex CLI web search/network availability.",
+        "category": "data_source",
+        "data_type": "string",
+        "ui_control": "select",
+        "is_sensitive": False,
+        "is_required": False,
+        "is_editable": True,
+        "default_value": "cached",
+        "options": ["cached", "live"],
+        "validation": {"enum": ["cached", "live"]},
+        "display_order": 55,
+        "help_key": "settings.data_source.search_api_keys",
+        "examples": [
+            "CODEX_NEWS_FALLBACK_SEARCH_MODE=cached",
+            "CODEX_NEWS_FALLBACK_SEARCH_MODE=live",
+        ],
+        "docs": [
+            {
+                "label": "完整指南：搜索服务配置",
+                "href": "https://github.com/ZhuLinsen/daily_stock_analysis/blob/main/docs/full-guide.md#搜索服务配置",
+            },
+        ],
+        "warning_codes": ["codex_cli_quota", "network_required"],
     },
     "ENABLE_REALTIME_QUOTE": {
         "title": "Enable Realtime Quote",

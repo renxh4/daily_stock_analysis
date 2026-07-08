@@ -168,6 +168,44 @@ class ConfigEnvCompatibilityTestCase(unittest.TestCase):
 
     @patch("src.config.setup_env")
     @patch.object(Config, "_parse_litellm_yaml", return_value=[])
+    def test_codex_news_fallback_env_is_opt_in_search_capability(
+        self, _mock_parse_litellm_yaml, _mock_setup_env
+    ):
+        with patch.dict(
+            os.environ,
+            {
+                "STOCK_LIST": "600519",
+                "SEARXNG_PUBLIC_INSTANCES_ENABLED": "false",
+                "CODEX_NEWS_FALLBACK_ENABLED": "true",
+                "CODEX_NEWS_FALLBACK_SEARCH_MODE": "live",
+            },
+            clear=True,
+        ):
+            config = Config._load_from_env()
+
+        self.assertTrue(config.codex_news_fallback_enabled)
+        self.assertEqual(config.codex_news_fallback_search_mode, "live")
+        self.assertTrue(config.has_search_capability_enabled())
+
+    @patch("src.config.setup_env")
+    @patch.object(Config, "_parse_litellm_yaml", return_value=[])
+    def test_codex_news_fallback_search_mode_invalid_falls_back_to_cached(
+        self, _mock_parse_litellm_yaml, _mock_setup_env
+    ):
+        with patch.dict(
+            os.environ,
+            {
+                "STOCK_LIST": "600519",
+                "CODEX_NEWS_FALLBACK_SEARCH_MODE": "unsafe",
+            },
+            clear=True,
+        ):
+            config = Config._load_from_env()
+
+        self.assertEqual(config.codex_news_fallback_search_mode, "cached")
+
+    @patch("src.config.setup_env")
+    @patch.object(Config, "_parse_litellm_yaml", return_value=[])
     def test_prompt_cache_config_defaults_are_safe(
         self, _mock_parse_litellm_yaml, _mock_setup_env
     ):

@@ -60,6 +60,10 @@ vi.mock('./pages/TokenUsagePage', () => ({
   default: () => <div data-testid="token-usage-page">Usage</div>,
 }));
 
+vi.mock('./pages/BerkshirePage', () => ({
+  default: () => <div data-testid="berkshire-page">Berkshire</div>,
+}));
+
 vi.mock('./pages/SettingsPage', () => ({
   default: () => <div data-testid="settings-page">Settings</div>,
 }));
@@ -149,6 +153,16 @@ describe('App routing behavior', () => {
 
     expect(await screen.findByTestId('decision-signals-page')).toBeInTheDocument();
     expect(setCurrentRoute).toHaveBeenCalledWith('/decision-signals');
+    expect(screen.queryByTestId('home-page')).not.toBeInTheDocument();
+  });
+
+  it('routes /berkshire to the research workspace after auth is ready', async () => {
+    window.history.pushState({}, '', '/berkshire');
+
+    render(<App />);
+
+    expect(await screen.findByTestId('berkshire-page')).toBeInTheDocument();
+    expect(setCurrentRoute).toHaveBeenCalledWith('/berkshire');
     expect(screen.queryByTestId('home-page')).not.toBeInTheDocument();
   });
 

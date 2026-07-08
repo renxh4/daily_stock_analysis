@@ -12,6 +12,7 @@ def _make_config() -> SimpleNamespace:
     return SimpleNamespace(
         max_workers=2,
         save_context_snapshot=False,
+        anspire_api_keys=[],
         bocha_api_keys=[],
         tavily_api_keys=[],
         brave_api_keys=[],
@@ -76,6 +77,26 @@ def test_social_sentiment_init_failure_logs_traceback(caplog):
     ]
     assert len(init_failure_records) == 1
     assert init_failure_records[0].exc_info is not None
+
+
+def test_pipeline_passes_codex_news_fallback_config_to_search_service():
+    config = _make_config()
+    config.codex_news_fallback_enabled = True
+    config.codex_news_fallback_search_mode = "live"
+    search_service = MagicMock()
+    search_service.is_available = True
+    social_service = MagicMock()
+    social_service.is_available = False
+
+    with patch("src.core.pipeline.SearchService", return_value=search_service) as search_cls, \
+         patch("src.core.pipeline.SocialSentimentService", return_value=social_service):
+        pipeline = _build_pipeline(config)
+
+    assert pipeline.search_service is search_service
+    kwargs = search_cls.call_args.kwargs
+    assert kwargs["codex_news_fallback_enabled"] is True
+    assert kwargs["codex_news_fallback_search_mode"] == "live"
+    assert kwargs["codex_news_fallback_config"] is config
 
 
 def test_emit_progress_logs_context_when_callback_fails(caplog):

@@ -2002,6 +2002,7 @@ class AlphaSiftOpportunitiesApiTestCase(unittest.TestCase):
                 lookback_days=20,
                 source="akshare",
                 retries=1,
+                cache_dir=Path("cache"),
             )
             captured["daily_df"] = daily_df
             captured["context"] = kwargs.get("context")
@@ -2042,6 +2043,93 @@ class AlphaSiftOpportunitiesApiTestCase(unittest.TestCase):
         dsa_history_mock.assert_called_once_with("600519", lookback_days=20)
         original_daily_fetch.assert_not_called()
         self.assertIs(daily_module.fetch_daily_history, original_daily_fetch)
+
+    def test_codex_cli_ranker_bridges_alphasift_when_litellm_is_not_configured(self) -> None:
+        try:
+            from alphasift.config import Config as AlphaSiftConfig
+            from alphasift.models import Pick
+            import alphasift.pipeline as pipeline_module
+        except ModuleNotFoundError as exc:
+            self.skipTest(f"AlphaSift package unavailable: {exc}")
+
+        config = self._config(enabled=True)
+        config.agent_generation_backend = "codex_cli"
+        picks = [
+            Pick(rank=1, code="600519", name="贵州茅台", final_score=70.0, screen_score=70.0),
+            Pick(rank=2, code="000001", name="平安银行", final_score=68.0, screen_score=68.0),
+        ]
+        response = {
+            "market_view": "候选池适合相对排序",
+            "selection_logic": "优先考虑催化与风险回报",
+            "portfolio_risk": "行业集中度可控",
+            "ranked": [
+                {
+                    "code": "000001",
+                    "llm_score": 95,
+                    "confidence": 0.8,
+                    "sector": "银行",
+                    "theme": "低估修复",
+                    "thesis": "估值和流动性匹配",
+                    "reason": "风险回报更均衡",
+                    "risk": "宏观扰动",
+                },
+                {
+                    "code": "600519",
+                    "llm_score": 80,
+                    "confidence": 0.7,
+                    "sector": "白酒",
+                    "theme": "消费修复",
+                    "thesis": "龙头韧性较强",
+                    "reason": "防守属性较强",
+                    "risk": "需求恢复偏慢",
+                },
+            ],
+        }
+        backend = MagicMock()
+        backend.generate.return_value = SimpleNamespace(text=json.dumps(response, ensure_ascii=False))
+        env_without_llm = {
+            "LITELLM_MODEL": "",
+            "LLM_MODEL": "",
+            "AGENT_LITELLM_MODEL": "",
+            "LITELLM_CONFIG": "",
+            "LLM_CHANNELS": "",
+            "OPENAI_API_KEY": "",
+            "AIHUBMIX_KEY": "",
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEYS": "",
+            "ANTHROPIC_API_KEY": "",
+            "DEEPSEEK_API_KEY": "",
+            "OLLAMA_API_BASE": "",
+        }
+        original_ranker = pipeline_module.rank_candidates_with_metadata
+
+        with (
+            patch.dict(os.environ, env_without_llm, clear=False),
+            patch("src.services.alphasift_service.LocalCliGenerationBackend", return_value=backend) as backend_cls,
+            alphasift_service._alphasift_codex_cli_ranker(config),
+        ):
+            self.assertTrue(AlphaSiftConfig().has_llm_config())
+            result = pipeline_module.rank_candidates_with_metadata(
+                picks,
+                "偏好低估修复",
+                "",
+                "gemini/gemini-2.5-flash",
+                "",
+                context="无额外上下文",
+                min_coverage=1.0,
+                max_retries=0,
+            )
+
+        backend_cls.assert_called_once_with(config, preset_id="codex_cli")
+        backend.generate.assert_called_once()
+        self.assertIn("候选列表", backend.generate.call_args.args[0])
+        self.assertTrue(result.ranked)
+        self.assertEqual(result.coverage, 1.0)
+        self.assertEqual(result.market_view, "候选池适合相对排序")
+        self.assertEqual(result.picks[0].code, "000001")
+        self.assertEqual(result.picks[0].llm_score, 95.0)
+        self.assertEqual(result.picks[0].ranking_reason, "风险回报更均衡")
+        self.assertIs(pipeline_module.rank_candidates_with_metadata, original_ranker)
 
     def test_screen_enriches_top_candidates_with_dsa_context(self) -> None:
         config = self._config(enabled=True)
@@ -2339,6 +2427,8 @@ class AlphaSiftOpportunitiesApiTestCase(unittest.TestCase):
                     "LLM_MAX_CANDIDATES": "",
                     "DAILY_FETCH_RETRIES": "",
                     "DAILY_FETCH_MAX_WORKERS": "",
+                    "TUSHARE_TOKEN": "",
+                    "TUSHARE_API_TOKEN": "",
                 },
                 clear=False,
             ),

@@ -74,6 +74,18 @@ describe('SidebarNav', () => {
     expect(hrefs.slice(0, 5)).toEqual(['/', '/chat', '/screening', '/portfolio', '/decision-signals']);
   });
 
+  it('renders the research workspace navigation item', () => {
+    render(
+      <MemoryRouter initialEntries={['/berkshire']}>
+        <SidebarNav />
+      </MemoryRouter>,
+    );
+
+    const researchLink = screen.getByRole('link', { name: '投研' });
+    expect(researchLink).toHaveAttribute('href', '/berkshire');
+    expect(researchLink).toHaveClass('font-medium');
+  });
+
   it('refreshes the screening navigation item after any config save event', async () => {
     mockGetAlphaSiftStatus
       .mockResolvedValueOnce({ enabled: false, available: false, installSpecIsDefault: false })

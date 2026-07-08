@@ -240,7 +240,7 @@ class TestGenerationBackendFieldsRegistered(unittest.TestCase):
     def test_schema_response_groups_generation_backend_fields(self):
         schema = build_schema_response()
         self.assertEqual(schema["schema_version"], SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, "2026-06-29-claude-code-cli-backend")
+        self.assertEqual(SCHEMA_VERSION, "2026-07-02-codex-news-fallback")
 
         categories = {
             category["category"]: {field["key"] for field in category["fields"]}
@@ -254,6 +254,22 @@ class TestGenerationBackendFieldsRegistered(unittest.TestCase):
         self.assertIn("GENERATION_BACKEND_MAX_CONCURRENCY", categories["ai_model"])
         self.assertIn("LOCAL_CLI_BACKEND_MAX_CONCURRENCY", categories["ai_model"])
         self.assertIn("AGENT_GENERATION_BACKEND", categories["agent"])
+        self.assertIn("CODEX_NEWS_FALLBACK_ENABLED", categories["data_source"])
+        self.assertIn("CODEX_NEWS_FALLBACK_SEARCH_MODE", categories["data_source"])
+
+    def test_codex_news_fallback_fields_are_data_source_controls(self):
+        enabled = get_field_definition("CODEX_NEWS_FALLBACK_ENABLED")
+        self.assertEqual(enabled["category"], "data_source")
+        self.assertEqual(enabled["ui_control"], "switch")
+        self.assertEqual(enabled["default_value"], "false")
+        self.assertFalse(enabled["is_sensitive"])
+        self.assertEqual(enabled["help_key"], "settings.data_source.search_api_keys")
+
+        mode = get_field_definition("CODEX_NEWS_FALLBACK_SEARCH_MODE")
+        self.assertEqual(mode["category"], "data_source")
+        self.assertEqual(mode["ui_control"], "select")
+        self.assertEqual(mode["validation"], {"enum": ["cached", "live"]})
+        self.assertEqual(mode["default_value"], "cached")
 
 
 class TestScheduleTimesFieldRegistered(unittest.TestCase):
@@ -349,6 +365,7 @@ class TestSettingsHelpMetadata(unittest.TestCase):
         "TUSHARE_TOKEN",
         "REALTIME_SOURCE_PRIORITY",
         "TAVILY_API_KEYS",
+        "CODEX_NEWS_FALLBACK_ENABLED",
         "NEWS_STRATEGY_PROFILE",
         "WECHAT_WEBHOOK_URL",
         "EMAIL_RECEIVERS",

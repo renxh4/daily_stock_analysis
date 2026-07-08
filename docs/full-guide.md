@@ -160,6 +160,8 @@ daily_stock_analysis/
 | `MINIMAX_API_KEYS` | [MiniMax](https://platform.minimax.io/) Coding Plan Web Search（结构化搜索结果） | 可选 |
 | `SEARXNG_BASE_URLS` | SearXNG 自建实例（无配额兜底，需在 settings.yml 启用 format: json）；留空时默认自动发现公共实例 | 可选 |
 | `SEARXNG_PUBLIC_INSTANCES_ENABLED` | 是否在 `SEARXNG_BASE_URLS` 为空时自动从 `searx.space` 获取公共实例（默认 `true`） | 可选 |
+| `CODEX_NEWS_FALLBACK_ENABLED` | 常规搜索源过滤后仍无可用新闻时，最后调用本机 Codex CLI 获取带 URL 的结构化新闻兜底；默认关闭，需本机已安装并登录 Codex CLI | 可选 |
+| `CODEX_NEWS_FALLBACK_SEARCH_MODE` | Codex CLI 新闻兜底搜索模式：`cached` 使用 Codex CLI 默认搜索能力；`live` 会追加 `--search`，需要 CLI 支持联网搜索并可能消耗订阅额度 | 默认 `cached` |
 | `TUSHARE_TOKEN` | [Tushare Pro](https://tushare.pro/weborder/#/login?reg=834638 ) Token | 可选 |
 | `LONGBRIDGE_OAUTH_CLIENT_ID` | [Longbridge OpenAPI](https://open.longbridge.com/) OAuth client_id；留空且无 Legacy Access Token 时会兼容使用 `LONGBRIDGE_APP_KEY` | 可选 |
 | `LONGBRIDGE_OAUTH_TOKEN_CACHE_B64` | OAuth token 缓存文件的 base64 内容，供 GitHub Actions / Docker 等 headless 环境恢复 SDK token 缓存 | 可选 |
@@ -355,11 +357,13 @@ daily_stock_analysis/
 | `SOCIAL_SENTIMENT_API_URL` | Stock Sentiment API 地址（默认 `https://api.adanos.org`） | 可选 |
 | `SEARXNG_BASE_URLS` | SearXNG 自建实例（无配额兜底，需在 settings.yml 启用 format: json）；留空时默认自动发现公共实例 | 可选 |
 | `SEARXNG_PUBLIC_INSTANCES_ENABLED` | 是否在 `SEARXNG_BASE_URLS` 为空时自动从 `searx.space` 获取公共实例（默认 `true`） | 可选 |
+| `CODEX_NEWS_FALLBACK_ENABLED` | 常规搜索源无可用新闻时启用 Codex CLI 最后兜底；只接受带 `http(s)` URL 的结构化结果，默认关闭 | 可选 |
+| `CODEX_NEWS_FALLBACK_SEARCH_MODE` | `cached` / `live`；`live` 会给 Codex CLI 追加 `--search`，需要本机 CLI 支持并可能消耗订阅额度 | 默认 `cached` |
 | `NEWS_STRATEGY_PROFILE` | 新闻策略窗口档位：`ultra_short`(1天)/`short`(3天)/`medium`(7天)/`long`(30天)；实际窗口取与 `NEWS_MAX_AGE_DAYS` 的最小值 | 默认 `short` |
 | `NEWS_MAX_AGE_DAYS` | 新闻最大时效（天），搜索时限制结果在近期内 | 默认 `3` |
 | `BIAS_THRESHOLD` | 乖离率阈值（%），超过提示不追高；强势趋势股自动放宽到 1.5 倍 | 默认 `5.0` |
 
-> 行为说明：搜索服务与社交舆情服务为可选增强链路。任一服务初始化失败时，系统会记录 warning 并降级为跳过该服务，仅影响对应环节，不会阻塞技术面主链路和主任务流。
+> 行为说明：搜索服务与社交舆情服务为可选增强链路。任一服务初始化失败时，系统会记录 warning 并降级为跳过该服务，仅影响对应环节，不会阻塞技术面主链路和主任务流。Codex CLI 新闻兜底只在常规搜索 provider 没有可用结果时触发，且仍会经过新闻时效过滤和个股相关度准入；如果 Codex 无法核验来源或只返回无 URL 内容，会继续按“新闻无结果”处理。
 
 ### 新闻检索可解释排序（Issue #1356）
 

@@ -28,6 +28,9 @@ from pydantic import BaseModel, Field
 
 from src.auth import COOKIE_NAME, is_auth_enabled, refresh_auth_state, verify_session
 from src.config import Config, DEFAULT_ALPHASIFT_INSTALL_SPEC, get_configured_llm_models
+from src.llm.backend_registry import CODEX_CLI_BACKEND_ID
+from src.llm.generation_backend import GenerationError
+from src.llm.local_cli_backend import LocalCliGenerationBackend, redact_diagnostic_text
 
 logger = logging.getLogger(__name__)
 
@@ -1832,6 +1835,7 @@ def _call_alphasift_screen(screen: Any, strategy: str, market: str, max_results:
     with (
         _alphasift_runtime_env(config, max_results=max_results),
         _alphasift_dsa_daily_history_provider(),
+        _alphasift_codex_cli_ranker(config),
         _alphasift_litellm_headers(config),
     ):
         try:
@@ -1895,6 +1899,7 @@ def _alphasift_dsa_daily_history_provider() -> Iterator[None]:
         lookback_days: int = 120,
         source: str = "akshare",
         retries: int = 2,
+        **kwargs: Any,
     ) -> Any:
         try:
             dsa_df, dsa_source = get_dsa_daily_history(code, lookback_days=lookback_days)
@@ -1909,7 +1914,13 @@ def _alphasift_dsa_daily_history_provider() -> Iterator[None]:
                 source,
                 exc,
             )
-        return original_fetch(code, lookback_days=lookback_days, source=source, retries=retries)
+        return original_fetch(
+            code,
+            lookback_days=lookback_days,
+            source=source,
+            retries=retries,
+            **kwargs,
+        )
 
     with _ALPHASIFT_RUNTIME_ENV_LOCK:
         setattr(daily_module, "fetch_daily_history", fetch_daily_history_with_dsa)
@@ -1917,6 +1928,204 @@ def _alphasift_dsa_daily_history_provider() -> Iterator[None]:
             yield
         finally:
             setattr(daily_module, "fetch_daily_history", original_fetch)
+
+
+@contextmanager
+def _alphasift_codex_cli_ranker(config: Config) -> Iterator[None]:
+    if not _should_use_alphasift_codex_cli_ranker(config):
+        yield
+        return
+
+    try:
+        pipeline_module = importlib.import_module("alphasift.pipeline")
+        ranker_module = importlib.import_module("alphasift.ranker")
+        config_module = importlib.import_module("alphasift.config")
+    except Exception as exc:
+        logger.warning("AlphaSift Codex CLI ranker bridge unavailable: %s", exc)
+        yield
+        return
+
+    original_pipeline_ranker = getattr(pipeline_module, "rank_candidates_with_metadata", None)
+    original_ranker = getattr(ranker_module, "rank_candidates_with_metadata", None)
+    alpha_config_class = getattr(config_module, "Config", None)
+    original_has_llm_config = getattr(alpha_config_class, "has_llm_config", None)
+
+    if not callable(original_pipeline_ranker) or not callable(original_ranker):
+        yield
+        return
+
+    def has_llm_config_with_codex_cli(alpha_config: Any) -> bool:
+        if callable(original_has_llm_config):
+            try:
+                if original_has_llm_config(alpha_config):
+                    return True
+            except Exception:
+                pass
+        return True
+
+    def rank_candidates_with_codex_cli(
+        candidates: List[Any],
+        ranking_hints: str,
+        llm_api_key: str,
+        llm_model: str,
+        llm_base_url: str = "",
+        **kwargs: Any,
+    ) -> Any:
+        return _rank_alphasift_candidates_with_codex_cli(
+            config,
+            ranker_module,
+            candidates,
+            ranking_hints,
+            llm_api_key,
+            llm_model,
+            llm_base_url,
+            **kwargs,
+        )
+
+    with _ALPHASIFT_RUNTIME_ENV_LOCK:
+        setattr(pipeline_module, "rank_candidates_with_metadata", rank_candidates_with_codex_cli)
+        setattr(ranker_module, "rank_candidates_with_metadata", rank_candidates_with_codex_cli)
+        if alpha_config_class is not None and callable(original_has_llm_config):
+            setattr(alpha_config_class, "has_llm_config", has_llm_config_with_codex_cli)
+        try:
+            yield
+        finally:
+            setattr(pipeline_module, "rank_candidates_with_metadata", original_pipeline_ranker)
+            setattr(ranker_module, "rank_candidates_with_metadata", original_ranker)
+            if alpha_config_class is not None and callable(original_has_llm_config):
+                setattr(alpha_config_class, "has_llm_config", original_has_llm_config)
+
+
+def _should_use_alphasift_codex_cli_ranker(config: Config) -> bool:
+    if _has_alphasift_litellm_config(config):
+        return False
+    backends = {
+        _env_text(getattr(config, "agent_generation_backend", "")).lower(),
+        _env_text(getattr(config, "generation_backend", "")).lower(),
+    }
+    return CODEX_CLI_BACKEND_ID in backends
+
+
+def _has_alphasift_litellm_config(config: Config) -> bool:
+    litellm_model, _fallback_models = _resolve_alphasift_llm_models(config)
+    channels = _normalize_dsa_llm_channels(config)
+    provider_keys = _dedupe_strings([
+        *(getattr(config, "gemini_api_keys", []) or []),
+        *(getattr(config, "anthropic_api_keys", []) or []),
+        *(getattr(config, "openai_api_keys", []) or []),
+        *(getattr(config, "deepseek_api_keys", []) or []),
+        *_channel_keys_for_provider(channels, {"gemini", "vertex_ai", "anthropic", "openai", "deepseek"}),
+    ])
+    if provider_keys:
+        return True
+    if channels:
+        return True
+    if _env_text(getattr(config, "litellm_config_path", None)):
+        return True
+    if litellm_model.startswith("ollama/"):
+        return True
+    return False
+
+
+def _rank_alphasift_candidates_with_codex_cli(
+    config: Config,
+    ranker_module: Any,
+    candidates: List[Any],
+    ranking_hints: str,
+    llm_api_key: str,
+    llm_model: str,
+    llm_base_url: str = "",
+    **kwargs: Any,
+) -> Any:
+    if not candidates:
+        return ranker_module.LLMRankingResult(picks=candidates)
+
+    build_prompt = getattr(ranker_module, "_build_ranking_prompt")
+    parse_response = getattr(ranker_module, "_parse_ranking_response_detail")
+    prompt = build_prompt(
+        candidates,
+        ranking_hints,
+        kwargs.get("context", ""),
+        max_chars=kwargs.get("max_prompt_chars", 24_000),
+        degradation=kwargs.get("degradation"),
+    )
+    max_retries = max(0, int(kwargs.get("max_retries", 1) or 0))
+    min_coverage = float(kwargs.get("min_coverage", 0.60) or 0.60)
+    rank_weight = float(kwargs.get("rank_weight", 0.40) or 0.40)
+    generation_config = {
+        "temperature": float(kwargs.get("temperature", 0.2) or 0.2),
+        "json_mode": bool(kwargs.get("json_mode", True)),
+        "max_tokens": kwargs.get("max_tokens", 2048),
+    }
+    backend = LocalCliGenerationBackend(config, preset_id=CODEX_CLI_BACKEND_ID)
+
+    last_errors: List[str] = []
+    parsed = None
+    try:
+        for attempt in range(max_retries + 1):
+            attempt_prompt = prompt
+            if attempt:
+                attempt_prompt += (
+                    "\n\n上一次输出没有满足结构化覆盖率要求。"
+                    "请重新返回严格 JSON，并覆盖尽可能多的候选代码。"
+                )
+            result = backend.generate(
+                attempt_prompt,
+                generation_config,
+                audit_context={"call_type": "alphasift_ranking", "backend": CODEX_CLI_BACKEND_ID},
+            )
+            parsed = parse_response(result.text, candidates)
+            last_errors = list(getattr(parsed, "errors", []) or [])
+            if float(getattr(parsed, "coverage", 0.0) or 0.0) >= min_coverage:
+                break
+
+        if parsed is None or float(getattr(parsed, "coverage", 0.0) or 0.0) < min_coverage:
+            raise ValueError(
+                "Codex CLI ranking response coverage below threshold: "
+                f"{0 if parsed is None else getattr(parsed, 'coverage', 0.0):.2f}; "
+                f"errors={last_errors}"
+            )
+
+        ranked = list(getattr(parsed, "picks", candidates) or candidates)
+        for index, pick in enumerate(ranked):
+            pick.rank = index + 1
+            if getattr(pick, "llm_score", None) is None:
+                pick.llm_score = 100.0 - index * (100.0 / max(len(ranked), 1))
+            weight = min(max(rank_weight, 0.0), 1.0)
+            pick.final_score = pick.screen_score * (1 - weight) + (pick.llm_score or 0) * weight
+        ranked.sort(key=lambda item: item.final_score, reverse=True)
+        for index, pick in enumerate(ranked, start=1):
+            pick.rank = index
+
+        return ranker_module.LLMRankingResult(
+            picks=ranked,
+            ranked=True,
+            market_view=getattr(parsed, "market_view", ""),
+            selection_logic=getattr(parsed, "selection_logic", ""),
+            portfolio_risk=getattr(parsed, "portfolio_risk", ""),
+            coverage=float(getattr(parsed, "coverage", 0.0) or 0.0),
+            errors=last_errors,
+        )
+    except GenerationError as exc:
+        error_text = _format_generation_error_for_alphasift(exc)
+        logger.warning("AlphaSift Codex CLI ranking failed, falling back to screen_score: %s", error_text)
+        return ranker_module.LLMRankingResult(picks=candidates, errors=[error_text])
+    except Exception as exc:
+        error_text = redact_diagnostic_text(str(exc), limit=240)
+        logger.warning("AlphaSift Codex CLI ranking failed, falling back to screen_score: %s", error_text)
+        return ranker_module.LLMRankingResult(picks=candidates, errors=[error_text])
+
+
+def _format_generation_error_for_alphasift(exc: GenerationError) -> str:
+    details = getattr(exc, "details", {}) or {}
+    reason = _env_text(details.get("reason"))
+    pieces = [f"{exc.error_code.value} at {exc.stage} for backend {exc.backend}"]
+    if reason:
+        pieces.append(reason)
+    diagnostic_error = _env_text(details.get("error"))
+    if diagnostic_error:
+        pieces.append(diagnostic_error)
+    return redact_diagnostic_text(": ".join(pieces), limit=240)
 
 
 def _resolve_alphasift_snapshot_source_priority(config: Config) -> str:
